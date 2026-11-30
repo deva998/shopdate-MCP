@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import sys
@@ -107,17 +108,111 @@ def tb_argv(*args: str) -> list[str]:
     return [sys.executable, "-m", "tb", *args]
 
 
+async def doctor_diagnostics(platform: str, *, execute_fn=None, identity_budget: float = 25, plugin_budget: float = 3):
+    """并发限时诊断：身份检查与插件扫描独立计时，避免单侧缓慢拖死整个 doctor。"""
+    execute_fn = execute_fn or execute
+    started = time.monotonic()
+
+    async def phase(name: str, argv: list[str], budget: float):
+        tick = time.monotonic()
+        try:
+            result = await asyncio.wait_for(execute_fn(argv, timeout=budget), timeout=budget)
+        except asyncio.TimeoutError:
+            result = (124, "", f"{name} 阶段超过 {budget:g} 秒，诊断超时；不据此判定登录失效。")
+        return result, round((time.monotonic() - tick) * 1000)
+
+    identity, plugin = await asyncio.gather(
+        phase("identity", tb_argv(platform, "doctor"), identity_budget),
+        phase("plugin", tb_argv("plugin"), plugin_budget),
+    )
+    (code, out, err), identity_ms = identity
+    (pc, pout, perr), plugin_ms = plugin
+    timing = {
+        "identity_ms": identity_ms,
+        "plugin_ms": plugin_ms,
+        "total_ms": round((time.monotonic() - started) * 1000),
+        "identity_budget_ms": round(identity_budget * 1000),
+        "plugin_budget_ms": round(plugin_budget * 1000),
+    }
+    if pc:
+        pout += "\n插件安装扫描未完成；以实际浏览器身份握手结果为准。"
+    output = out + "\n\n【插件安装情况】\n" + pout.strip() + "\n\n【诊断耗时】\n" + json.dumps(timing, ensure_ascii=False)
+    return code, output, err + ("\n" if err and perr else "") + perr
+
+
+def _json_summary(raw: str) -> tuple[str, str] | None:
+    """若输出为合法 JSON（object/array），返回 (完整JSON原文, 精简结构化摘要)。"""
+    stripped = raw.strip()
+    if not stripped or stripped[0] not in "{[":
+        return None
+    try:
+        data = json.loads(stripped)
+    except ValueError:
+        return None
+    if not isinstance(data, (dict, list)):
+        return None
+    lines = ["【结构化 JSON 摘要】"]
+    if isinstance(data, dict):
+        keys = list(data.keys())
+        lines.append(f"顶层类型：object，共 {len(keys)} 个字段：{', '.join(keys[:20])}" + (" …" if len(keys) > 20 else ""))
+        scalars: list[str] = []
+        collections: list[str] = []
+        for k, v in data.items():
+            if isinstance(v, list):
+                sample_keys = ""
+                if v and isinstance(v[0], dict):
+                    ks = list(v[0].keys())[:10]
+                    sample_keys = f"（首项字段：{', '.join(ks)}{' …' if len(v[0]) > 10 else ''}）"
+                collections.append(f"  - {k}: list[{len(v)}]{sample_keys}")
+            elif isinstance(v, dict):
+                ks = list(v.keys())[:10]
+                collections.append(f"  - {k}: dict({len(v)} 键：{', '.join(ks)}{' …' if len(v) > 10 else ''})")
+            elif len(scalars) < 12:
+                val = json.dumps(v, ensure_ascii=False)
+                if len(val) > 120:
+                    val = val[:117] + "…"
+                scalars.append(f"  - {k}: {val}")
+        if scalars:
+            lines.append("关键字段：\n" + "\n".join(scalars))
+        if collections:
+            lines.append("集合字段：\n" + "\n".join(collections[:15]))
+    else:
+        lines.append(f"顶层类型：array，共 {len(data)} 条记录")
+        if data and isinstance(data[0], dict):
+            ks = list(data[0].keys())[:15]
+            lines.append(f"首项字段：{', '.join(ks)}" + (" …" if len(data[0]) > 15 else ""))
+        preview = json.dumps(data[:3], ensure_ascii=False, indent=2)
+        if len(preview) > HEAD // 2:
+            preview = preview[:HEAD // 2] + "\n…"
+        lines.append("前 3 条样本：\n" + preview)
+    summary = "\n".join(lines)
+    if len(summary) > HEAD:
+        summary = summary[:HEAD] + "\n…"
+    return stripped, summary
+
+
 def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
-    """拼出交回给 AI 的文字；太长就整份存文件，只交回开头。退出码不是 0 时按出错交回（客户端会标成失败）。"""
+    """拼出交回给 AI 的文字；太长就整份存文件（合法 JSON 存 .json 并返回结构摘要），退出码不是 0 时按出错交回。"""
     text = out.strip()
-    if err.strip():
-        text += ("\n\n" if text else "") + "【过程信息】\n" + err.strip()
+    err_text = err.strip()
+    if err_text:
+        text += ("\n\n" if text else "") + "【过程信息】\n" + err_text
     if len(text) > INLINE:
         folder = state_root() / "mcp-output"
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^0-9A-Za-z._-]+', '_', slug)[:60]}.txt"
-        path.write_text(text, encoding="utf-8")
-        text = text[:HEAD] + f"\n\n……输出共 {len(text)} 字，太长，只给了开头。完整内容在：{path}"
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^0-9A-Za-z._-]+', '_', slug)[:60]}"
+        parsed = _json_summary(out)
+        if parsed is not None:
+            raw_json, summary = parsed
+            path = folder / f"{stamp}.json"
+            path.write_text(raw_json, encoding="utf-8")
+            text = summary + f"\n\n……原始 JSON 共 {len(raw_json)} 字，已完整保存为合法 JSON：{path}"
+            if err_text:
+                text += "\n\n【过程信息】\n" + (err_text[:1500] + ("…" if len(err_text) > 1500 else ""))
+        else:
+            path = folder / f"{stamp}.txt"
+            path.write_text(text, encoding="utf-8")
+            text = text[:HEAD] + f"\n\n……输出共 {len(text)} 字，太长，只给了开头。完整内容在：{path}"
     text = f"$ {title}\n" + (text or "（没有输出）")
     if code != 0:
         raise ToolError(text + f"\n\n（退出码 {code}）")
@@ -153,23 +248,28 @@ def build() -> MCPServer:
     mcp = MCPServer(name=server_key(), title=f"shopdate-cli · 阿里（{label}）", instructions=instructions())
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
     plat_doc = f"平台：{'、'.join(f'{n}（{display(n)}）' for n in names)}" + ("，只有一个时可以不填。" if len(names) == 1 else "。")
+    help_cache: dict[tuple[str, str], str] = {}
 
     @mcp.tool(description="检查能不能取数：浏览器插件装没装、连不连得上、平台登录状态。出问题时先跑它，按提示处理。" + plat_doc,
               annotations=ro)
     async def doctor(platform: str = "") -> str:
         p = pick(platform)
-        code, out, err = await execute(tb_argv(p, "doctor"))
-        pc, pout, perr = await execute(tb_argv("plugin"), timeout=30)
-        return deliver(f"tb {p} doctor", code, out + "\n\n【插件安装情况】\n" + pout.strip(), err + perr, slug=f"{p}-doctor")
+        code, out, err = await doctor_diagnostics(p)
+        return deliver(f"tb {p} doctor", code, out, err, slug=f"{p}-doctor")
 
     @mcp.tool(description="命令目录：不带 command 时列出这个平台能读的全部数据（每条命令一句说明）；"
                           "带上 command 时给出这条命令的参数说明。运行命令前不确定参数就先看这里。" + plat_doc,
               annotations=ro)
     async def commands(platform: str = "", command: str = "") -> str:
         p = pick(platform)
+        key = (p, command.strip())
+        if key in help_cache:
+            return help_cache[key]
         argv = [p, command, "--help"] if command else [p, "--help"]
         code, out, err = await execute(tb_argv(*argv), timeout=60)
-        return deliver("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
+        rendered = deliver("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
+        help_cache[key] = rendered
+        return rendered
 
     @mcp.tool(description="运行一条只读命令，例如 command=\"doctor\"，或 command=\"refund-list\", args=[\"--days\", \"7\"]。"
                           "参数照 commands 给出的写，一个参数一项。输出太长时会存成文件，返回开头和文件位置；"

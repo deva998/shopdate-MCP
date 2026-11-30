@@ -140,7 +140,7 @@ def ensure_context(day,store,products,*,limit=10):
     attempted=[]
     def fill(selection):
         nonlocal error
-        batch=uuid.uuid4().hex if limit>10 else None;client=None
+        batch=uuid.uuid4().hex if len(selection)>1 else None;client=None
         with ExitStack() as stack:
             for index,product in enumerate(selection):
                 attempted.append(product)

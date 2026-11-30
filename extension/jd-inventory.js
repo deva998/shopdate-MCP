@@ -2,6 +2,8 @@
 const JD_INVENTORY_PAGE='https://wares-jdm.jd.com/ware/wareList?activeTab=OnsaleWare&businessModel=0';
 const JD_INVENTORY_URL='https://sff.jd.com/api?v=1.0&appId=3MC69M4R3HFKCQ4S01DN&api=dsm.product.manage.SkuInfoReadViewService.querySkuList';
 const jdInventoryBatches=new Map();
+const jdInventoryIdlePool=new Map();
+const JD_INVENTORY_IDLE_TTL_MS=90000;
 function inventoryBody(product){
  if(!/^[1-9]\d{0,19}$/.test(product || '') || !Number.isSafeInteger(Number(product)))throw new Error('库存商品编码无效');
  return {skuListQueryReq:{productId:Number(product),skuName:null,skuStatusList:[4],categoryIds:[],brandIdList:[],itemNum:null,skuType:null,startCreated:null,endCreated:null,startModified:null,endModified:null,sortMap:{created:'asc'},supplyVenderId:null},accessContext:{source:'web',businessModel:'0',proxyBelongBizId:'',originType:null}};
@@ -13,6 +15,17 @@ function inventoryRequest(job){
  if(!['api-probe','registered-api'].includes(job.operation) || job.transport!=='background-native' || job.probe_key!=='inventory-sku' || job.url!==JD_INVENTORY_URL || job.launch!==JD_INVENTORY_PAGE || job.method!=='POST' || job.expected_store?.platform!=='jd' || !/^jd:mall:\d+$/.test(job.expected_store.store_key || '') || JSON.stringify(canonical(body))!==JSON.stringify(canonical(inventoryBody(job.inventory_product_id))))throw new Error('库存请求超出登记只读范围');
  if(!Number.isFinite(Date.parse(job.requested_after)) || Math.abs(Date.now()-Date.parse(job.requested_after))>60000)throw new Error('库存任务过期');
  return {url:JD_INVENTORY_URL,body:JSON.stringify(body),product:job.inventory_product_id};
+}
+async function inventoryPageShellReady(){
+ try{
+  if(location.origin!=='https://wares-jdm.jd.com' || location.pathname!=='/ware/wareList')throw new Error('库存准备页面不符');
+  const deadline=Date.now()+10000;
+  while(!document.getElementById('tab-OnsaleWare')){
+   if(Date.now()>=deadline)throw new Error('库存页面基础控件未就绪');
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  return {ready:true,shell_only:true};
+ }catch(error){return {error:'库存页面就绪检查失败：'+String(error?.message || error)};}
 }
 async function inventoryPreparePage(){
  try{
@@ -70,11 +83,12 @@ async function inventoryPageRead(input){
 }
 async function runJDInventoryJob(job){
  const input=inventoryRequest(job),owned=new Set(),diagnostics=[],deadline=Date.now()+50000;
+ const storeKey=job.expected_store.store_key;
  const batch=job.inventory_batch;
  if(batch!==undefined && (!/^[0-9a-f]{32}$/.test(batch) || typeof job.inventory_batch_last!=='boolean'))throw new Error('库存批次标识不符');
- let pool=batch?jdInventoryBatches.get(batch):null,retained=false;
+ let pool=batch?jdInventoryBatches.get(batch):null,retained=false,reusedFromIdle=false;
  if(pool){
-  if(pool.store!==job.expected_store.store_key)throw new Error('库存批次店铺不符');
+  if(pool.store!==storeKey)throw new Error('库存批次店铺不符');
   clearTimeout(pool.timer);
   // Pause idle eviction while borrowed. A bounded watchdog still cleans
   // owned pages if discovery itself rejects before the main try/finally.
@@ -84,6 +98,14 @@ async function runJDInventoryJob(job){
    for(const id of pool.owned)try{await chrome.tabs.remove(id);}catch(_){}
   },70000);
   for(const id of pool.owned)owned.add(id);
+ }else{
+  const idle=jdInventoryIdlePool.get(storeKey);
+  if(idle){
+   clearTimeout(idle.timer);jdInventoryIdlePool.delete(storeKey);
+   for(const id of idle.owned)owned.add(id);
+   pool={store:storeKey,tab:idle.tab,anchor:null,owned:new Set(idle.owned)};
+   reusedFromIdle=true;
+  }
  }
  async function execute(tabId,func,args,timeout=5000,stage=func.name){
   if(Date.now()>=deadline)throw new Error('库存后台任务总预算已用尽；阶段='+stage);
@@ -111,14 +133,16 @@ async function runJDInventoryJob(job){
  let anchor=anchors.find(a=>a?.tab.id===pool?.anchor?.tab.id)||anchors.find(Boolean);
  async function closeOwned(id){
   if(!owned.has(id))return;
-  await chrome.tabs.remove(id);owned.delete(id);
+  try{await chrome.tabs.remove(id);}catch(_){}
+  owned.delete(id);
  }
  async function freshPage(){
   if(pool?.tab){
    try{
     const reused=await chrome.tabs.get(pool.tab.id);
     if(reused.status==='complete' && !reused.discarded && !reused.frozen && reused.url?.split(/[?#]/)[0]===JD_INVENTORY_PAGE.split('?')[0]){
-     diagnostics.push({stage:'batch-page-reused',tab_id:reused.id,status:'ok'});return reused;
+     diagnostics.push({stage:reusedFromIdle?'idle-page-reused':'batch-page-reused',tab_id:reused.id,status:'ok'});
+     return {tab:reused,reused:true};
     }
    }catch(_){}
    await closeOwned(pool.tab.id);pool.tab=null;
@@ -136,7 +160,7 @@ async function runJDInventoryJob(job){
     const url=new URL(tab.url);
     if(url.origin!=='https://wares-jdm.jd.com' || url.pathname!=='/ware/wareList')throw new Error('库存临时页未进入商品列表，请检查官方页面登录或验证状态');
     diagnostics.push({stage:'background-page',tab_id:tab.id,status:'ok',active:!!tab.active,discarded:!!tab.discarded,frozen:!!tab.frozen});
-    return tab;
+    return {tab,reused:false};
    }
    await new Promise(resolve=>setTimeout(resolve,200));
   }while(Date.now()<until);
@@ -171,12 +195,17 @@ async function runJDInventoryJob(job){
   let tab,result;
   for(let attempt=0;attempt<2;attempt++){
    try{
-    tab=await freshPage();
-    const preparation=await execute(tab.id,inventoryPreparePage,[],12000,'prepare');
-    if(preparation.ready!==true)throw new Error('库存页面准备未通过核验');
+    const page=await freshPage();
+    tab=page.tab;
+    if(!page.reused){
+     const shell=await execute(tab.id,inventoryPageShellReady,[],10000,'shell-ready');
+     if(shell.ready!==true)throw new Error('库存页面基础就绪核验失败');
+    }
     try{result=await execute(tab.id,inventoryPageRead,[input],24000,'inventory-fetch');}
     catch(error){
      if(!String(error.message || error).startsWith('库存请求失败：未取得库存列表：code=601；'))throw error;
+     const preparation=await execute(tab.id,inventoryPreparePage,[],12000,'prepare');
+     if(preparation.ready!==true)throw new Error('库存页面准备未通过核验');
      result=await execute(tab.id,inventoryNativeRead,[input],24000,'inventory-native');
     }
     break;
@@ -185,6 +214,7 @@ async function runJDInventoryJob(job){
     // Never recover a business denial (especially 605/session failures).
     if(!error.inventoryTimeout || ['inventory-fetch','inventory-native'].includes(error.inventoryStage) || attempt===1 || deadline-Date.now()<5000)throw error;
     for(const id of [...owned])if(id!==anchor.tab.id)await closeOwned(id);
+    if(pool)pool.tab=null;
     diagnostics.push({stage:'background-recovery',status:'retry',attempt:attempt+1,error:String(error.message || error)});
    }
   }
@@ -202,13 +232,27 @@ async function runJDInventoryJob(job){
   if(batch && !job.inventory_batch_last){
    if(after.tab_id && after.tab_id!==anchor.tab.id)anchor={actual:after,tab:{id:after.tab_id,url:'https://jdsz.jd.com/szweb/view/index/home.html'}};
    if(pool)clearTimeout(pool.timer);
-   const entry={store:job.expected_store.store_key,tab,anchor,owned:new Set(owned)};
+   const entry={store:storeKey,tab,anchor,owned:new Set(owned)};
    entry.timer=setTimeout(async()=>{
     if(jdInventoryBatches.get(batch)!==entry)return;
     jdInventoryBatches.delete(batch);
     for(const id of entry.owned)try{await chrome.tabs.remove(id);}catch(_){}
    },120000);
    jdInventoryBatches.set(batch,entry);retained=true;
+  }else if(owned.has(tab.id) && !finalTab.discarded && !finalTab.frozen){
+   // 仅保留 1 个后台库存页供 90 秒内连续查库存复用，避免反复开关商品列表页；其他临时页立即关闭。
+   for(const id of [...owned])if(id!==tab.id)await closeOwned(id);
+   const prevIdle=jdInventoryIdlePool.get(storeKey);
+   if(prevIdle){clearTimeout(prevIdle.timer);for(const id of prevIdle.owned)if(id!==tab.id)try{await chrome.tabs.remove(id);}catch(_){}}
+   const idleEntry={store:storeKey,tab,owned:new Set([tab.id])};
+   idleEntry.timer=setTimeout(async()=>{
+    if(jdInventoryIdlePool.get(storeKey)!==idleEntry)return;
+    jdInventoryIdlePool.delete(storeKey);
+    for(const id of idleEntry.owned)try{await chrome.tabs.remove(id);}catch(_){}
+   },JD_INVENTORY_IDLE_TTL_MS);
+   jdInventoryIdlePool.set(storeKey,idleEntry);
+   if(batch)jdInventoryBatches.delete(batch);
+   retained=true;
   }
   return {...result,identity:after,source:'registered-api',transport:'registered-api',execution_page:tab.url,inventory_execution_mode:'owned-background-page',
    execution_tab_id:tab.id,execution_tab_state:{active:!!finalTab.active,discarded:!!finalTab.discarded,frozen:!!finalTab.frozen},inventory_diagnostics:diagnostics};

@@ -148,41 +148,77 @@ const HEADERS = { "X-Dmp-Bridge": chrome.runtime.id };  // 身份头：服务端
 const VERSION = chrome.runtime.getManifest().version;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let base = null;       // 当前连上的本机服务，例如 http://127.0.0.1:47831
+let lastPort = null;   // 优先复用上次成功的端口，降低发现延迟
 let running = false;   // 拉任务的循环是否在跑
 let idleSince = 0;     // 开始「没有命令行在等」的时间
-const state = { connected: false, app: "", lastJob: 0, jobs: 0, lastError: "" };
+const state = { connected: false, app: "", lastJob: 0, jobs: 0, lastError: "", taskError: "" };
 
 const log = (...a) => console.log("[taobao-cli]", ...a);
+
+function updateBadge() {
+  if (!chrome.action?.setBadgeText) return;
+  const jd = typeof jdState !== "undefined" ? jdState : null;
+  const jdi = typeof jdIdentityState !== "undefined" ? jdIdentityState : null;
+  const busy = inFlight > 0 || !!jd?.running || !!jdi?.running;
+  const hasErr = !!(state.taskError || jd?.taskError || jdi?.taskError);
+  const connected = !!(state.connected || jd?.connected || jdi?.connected);
+  try {
+    if (busy) {
+      chrome.action.setBadgeBackgroundColor({ color: "#1a73e8" });
+      chrome.action.setBadgeText({ text: "..." });
+    } else if (hasErr) {
+      chrome.action.setBadgeBackgroundColor({ color: "#c23030" });
+      chrome.action.setBadgeText({ text: "!" });
+    } else if (connected) {
+      chrome.action.setBadgeBackgroundColor({ color: "#0f9960" });
+      chrome.action.setBadgeText({ text: "ON" });
+    } else {
+      chrome.action.setBadgeText({ text: "" });
+    }
+  } catch (_) {}
+}
 
 importScripts("accounts.js", "store-identity.js", "stores.js", "login-status.js", "jd-accounts.js");
 importScripts('jd-stores-worker.js');
 importScripts('jd-guard.js','jd-query.js','jd-native.js','jd-dimension.js','jd-export.js','jd-inventory.js','jd-orders.js','jd-aftersales.js','jd-shop-insights.js','jd-business-stats.js','jd-api-probe.js','jd-worker.js');
 
-async function findBridge() {
-  for (const p of PORTS) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${p}/hello?v=${VERSION}`, { headers: HEADERS, signal: AbortSignal.timeout(800) });
-      if (r.ok) {
-        const hello = await r.json();
-        if (/^[a-z]+-cli$/.test(hello.app || "")) {
-          if (DEV_AUTO_RELOAD && hello.extension_build && hello.extension_build !== BUILD) {
-            // 同一个新构建只重载一次：插件文件夹没换成新文件时，重载完还是旧的，反复重载会被 Chrome 停用
-            const { triedBuild } = await chrome.storage.local.get("triedBuild");
-            if (triedBuild !== hello.extension_build) {
-              await chrome.storage.local.set({ triedBuild: hello.extension_build });
-              log("开发版：发现新构建，重载自己"); chrome.runtime.reload(); return null;
-            }
-            log("开发版：重载过一次还是旧构建，插件文件夹没更新，不再重载");
-          }
-          log("找到本机服务，端口", p, hello.app);
-          state.app = hello.app;
-          return `http://127.0.0.1:${p}`;
-        }
-      }
-      log("端口", p, "有服务但被拒绝或不是本机取数工具，状态", r.status);
-    } catch (_) { /* 这个端口没有服务 */ }
+async function probeBridgePort(p) {
+  const r = await fetch(`http://127.0.0.1:${p}/hello?v=${VERSION}`, { headers: HEADERS, signal: AbortSignal.timeout(800) });
+  if (!r.ok) {
+    log("端口", p, "有服务但被拒绝或不是本机取数工具，状态", r.status);
+    throw new Error("status:" + r.status);
   }
-  return null;
+  const hello = await r.json();
+  if (!/^[a-z]+-cli$/.test(hello.app || "")) {
+    log("端口", p, "返回的应用名不匹配", hello.app);
+    throw new Error("app_mismatch");
+  }
+  return { port: p, hello };
+}
+
+async function findBridge() {
+  let hit = null;
+  if (lastPort && PORTS.includes(lastPort)) {
+    try { hit = await probeBridgePort(lastPort); } catch (_) {}
+  }
+  if (!hit) {
+    const candidates = lastPort ? PORTS.filter((p) => p !== lastPort) : PORTS;
+    try { hit = await Promise.any(candidates.map((p) => probeBridgePort(p))); } catch (_) { return null; }
+  }
+  const { port: p, hello } = hit;
+  if (DEV_AUTO_RELOAD && hello.extension_build && hello.extension_build !== BUILD) {
+    // 同一个新构建只重载一次：插件文件夹没换成新文件时，重载完还是旧的，反复重载会被 Chrome 停用
+    const { triedBuild } = await chrome.storage.local.get("triedBuild");
+    if (triedBuild !== hello.extension_build) {
+      await chrome.storage.local.set({ triedBuild: hello.extension_build });
+      log("开发版：发现新构建，重载自己"); chrome.runtime.reload(); return null;
+    }
+    log("开发版：重载过一次还是旧构建，插件文件夹没更新，不再重载");
+  }
+  lastPort = p;
+  log("找到本机服务，端口", p, hello.app);
+  state.app = hello.app;
+  return `http://127.0.0.1:${p}`;
 }
 
 // 取数的「发射台」：平台域名下的一个页面，请求从这里发出（身份、cookie 和用户在网页里点的完全一样）。
@@ -216,15 +252,17 @@ chrome.tabs.onReplaced.addListener((added, removed) => { replacedBy[removed] = a
 
 const helpers = {};   // 发射台 -> 自己开的标签页 ID（登录中转后网址可能变了，按地址找不到，所以记下来）
 
+async function findExistingSiteTab(origin) {
+  const tabs = await chrome.tabs.query({ url: origin + "/*" });
+  const valid = tabs.filter((t) => !t.discarded && t.status === "complete" && t.url && t.url.startsWith(origin + "/") && !isLoginPage(t.url) && !t.url.endsWith("/robots.txt"));
+  return valid.find((t) => t.active) || valid[0] || null;
+}
+
 async function launchTab(launchUrl) {
   const origin = new URL(launchUrl).origin;
-  if (origin === "https://sycm.taobao.com") {
-    // Reuse the user's visible page before a hidden helper can be throttled.
-    // Do not claim ownership: idle cleanup must never close the user's page.
-    const visible = (await chrome.tabs.query({ url: origin + "/*", active: true, lastFocusedWindow: true }))
-      .find((t) => !t.discarded && t.status === "complete" && t.url && t.url.startsWith(origin + "/"));
-    if (visible) return visible;
-  }
+  // 优先复用用户已打开的同域非登录页面（不限 active，且不纳入 helpers，空闲清理绝不关用户页面）
+  const existing = await findExistingSiteTab(origin);
+  if (existing) return existing;
   if (helpers[launchUrl]) {
     try {
       const t = await chrome.tabs.get(helpers[launchUrl]);
@@ -288,7 +326,7 @@ function waitLanded(tabId, origin, ms = 25000, settle = 4000) {
   });
 }
 
-function scheduleClose() {   // 空闲 60 秒后关掉发射台，不在用户浏览器里留下多余标签页
+function scheduleClose() {   // 兜底发射台空闲 15 秒后静默关掉，不在用户浏览器里留下多余标签页
   clearTimeout(helperTimer);
   helperTimer = setTimeout(async () => {
     if (inFlight > 0) return scheduleClose();
@@ -298,14 +336,108 @@ function scheduleClose() {   // 空闲 60 秒后关掉发射台，不在用户�
       delete helpers[launchUrl];
       for (const id of ids) { try { await chrome.tabs.remove(id); } catch (_) {} }
     }
-  }, 60000);
+  }, 15000);
+}
+
+let silentRuleSeq = 19000;
+async function silentWorkerFetch(job, site) {
+  // 纯后台 Service Worker 直连只读接口（0 新开标签页）；遇到需要 SSO 登录中转、缺 XSRF 或异常响应时返回 null 自动降级走页面。
+  const launchOrigin = new URL(job.launch).origin;
+  const targetUrl = new URL(job.url);
+  const method = job.method || "GET";
+  const headers = {};
+  if (method === "POST") {
+    headers["Content-Type"] = "application/json";
+    headers["Accept"] = "application/json, text/plain, */*";
+    headers["X-Requested-With"] = "XMLHttpRequest";
+    if (site.XSRF) {
+      const xsrfCookie = await chrome.cookies.get({ url: launchOrigin + "/", name: site.XSRF });
+      if (!xsrfCookie?.value) return null;   // 尚未在当前域种下 XSRF-TOKEN，交给页面完成一次 SSO 中转
+      headers["X-XSRF-TOKEN"] = decodeURIComponent(xsrfCookie.value);
+    }
+  }
+  const ref = site.REFERRER || (launchOrigin + "/");
+  let ruleId = null;
+  if (chrome.declarativeNetRequest?.updateSessionRules && chrome.tabs?.TAB_ID_NONE !== undefined) {
+    ruleId = ++silentRuleSeq;
+    if (silentRuleSeq > 19900) silentRuleSeq = 19000;
+    const reqHeaders = [{ header: "referer", operation: "set", value: ref }];
+    if (method === "POST" || targetUrl.origin !== launchOrigin) {
+      reqHeaders.push({ header: "origin", operation: "set", value: launchOrigin });
+    }
+    try {
+      await chrome.declarativeNetRequest.updateSessionRules({
+        removeRuleIds: [ruleId],
+        addRules: [{
+          id: ruleId,
+          priority: 1,
+          condition: {
+            requestDomains: [targetUrl.hostname],
+            tabIds: [chrome.tabs.TAB_ID_NONE],
+            initiatorDomains: [chrome.runtime.id],
+          },
+          action: { type: "modifyHeaders", requestHeaders: reqHeaders },
+        }],
+      });
+    } catch (_) { ruleId = null; }
+  }
+  const startedAt = Date.now();
+  const boundedSource = targetUrl.pathname === "/flow/v5/live/shop/source/tree/v3.json";
+  try {
+    const init = {
+      method,
+      credentials: "include",
+      headers,
+      signal: AbortSignal.timeout(boundedSource ? 45000 : 25000),
+    };
+    if (method === "POST") init.body = job.body || "{}";
+    const r = await fetch(job.url, init);
+    const blocked = () => ({
+      error: "平台要求安全验证或限制了访问，本次任务已停止。请在官方页面检查状态，按提示处理后再手动发起。",
+      security_verification: true,
+      _pageTiming: { startedAt, finishedAt: Date.now() },
+    });
+    if (r.status === 403 || r.status === 429) return blocked();
+    const text = await r.text();
+    if (/"rgv587_flag"|\bRGV587_ERROR\b|\bFAIL_SYS_USER_VALIDATE\b|\bFAIL_SYS_TRAFFIC_LIMIT\b|安全验证|访问验证/i.test(text)) {
+      return blocked();
+    }
+    if (r.redirected) {
+      const landedHost = hostOf(r.url);
+      if (isLoginPage(r.url) || landedHost === "error.taobao.com" || new URL(r.url).pathname.startsWith("/custom/login")) {
+        return null;   // 触发跳转登录/排队，交由页面通道做标准 SSO 或准确报错
+      }
+    }
+    if (r.status !== 200) return null;
+    const trimmed = text.trim();
+    const expectHtml = job.launch === "https://qn.taobao.com/robots.txt";
+    // 无已知验证信号的 HTML 可能是普通登录或 SSO 中转。
+    if (!expectHtml && trimmed.startsWith("<")) return null;
+    // 校验典型需登录/需 SSO 刷新响应：回退页面通道以触发登录中转或准确报错
+    if (!expectHtml && /"notLogin"\s*:\s*true|"FAIL_SYS_SESSION_EXPIRED"|"FAIL_SYS_TOKEN_EXOIRED"|"FAIL_SYS_ILLEGAL_ACCESS"|"NEED_LOGIN"/i.test(trimmed)) {
+      return null;
+    }
+    const out = { status: r.status, text, _pageTiming: { startedAt, finishedAt: Date.now() }, _silentWorker: true };
+    if (r.redirected) out.landed = r.url;
+    return out;
+  } catch (e) {
+    if (boundedSource && ["TimeoutError", "AbortError"].includes(e.name)) {
+      return { error: "官方实时来源请求45秒未返回，已终止并释放数据桥；不自动重试。", timeout: true, network: false, _pageTiming: { startedAt, finishedAt: Date.now() } };
+    }
+    return null;
+  } finally {
+    if (ruleId !== null) {
+      try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] }); } catch (_) {}
+    }
+  }
 }
 
 async function runInPage(job) {
   inFlight += 1;
+  updateBadge();
   clearTimeout(helperTimer);
   try { return await runInPageInner(job); }
-  finally { inFlight -= 1; scheduleClose(); }
+  finally { inFlight -= 1; updateBadge(); scheduleClose(); }
 }
 
 // 在发射台页面里执行的函数（运行在页面里，不能引用外面的变量）
@@ -357,9 +489,23 @@ async function runInPageInner(job) {
     const [res]=await chrome.scripting.executeScript(job.sycm_market_observe?{target:{tabId:tab.id},world:'MAIN',func:pageSycmMarketObserve,args:[u.pathname,job.sycm_market_observe]}:{target:{tabId:tab.id},world:'MAIN',func:pageSycmMarketContext,args:[u.pathname]});
     return res?.result||{error:'Market context returned no result'};
   }
-  if (job.cookie && (site.HTTPONLY || []).includes(job.cookie)) {   // HttpOnly 的那一个：只读登记过的名字，且只读发射台所在的站点
+  if (job.cookie) {
+    // 优先直接通过 chrome.cookies 静默读取（0 标签页）；HttpOnly 必须直读，普通令牌若读到直接返回，读不到再兜底开页触发登录中转
     const c = await chrome.cookies.get({ url: new URL(job.launch).origin + "/", name: job.cookie });
-    return { value: c ? c.value : "" };
+    if ((site.HTTPONLY || []).includes(job.cookie) || c?.value) {
+      return { value: c ? c.value : "" };
+    }
+  }
+  const canSilentFetch = !job.cookie && !job.bi_definition && !job.sycm_market_context && !job.sycm_market_observe;
+  if (canSilentFetch) {
+    // 若用户没开对应后台页，先尝试纯后台 Service Worker 静默直连（0 新开标签页）；
+    // 若用户已经开着对应平台页面，直接复用该页面发请求（0 新开标签页且天然同域指纹）。
+    const launchOrigin = new URL(job.launch).origin;
+    const existingTab = await findExistingSiteTab(launchOrigin);
+    if (!existingTab) {
+      const silentOut = await silentWorkerFetch(job, site);
+      if (silentOut) return silentOut;
+    }
   }
   let last = null;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -415,6 +561,7 @@ async function loop() {
       if (!base) base = await findBridge();
       if (!base) {
         state.connected = false;
+        updateBadge();
         // 没有命令行在等：每 2 秒探一次本机端口（只访问 127.0.0.1，没有任何外网流量）。
         // 有平台页时持续发现新服务；没有平台页且空闲超过10分钟才退回闹钟。
         idleSince = idleSince || Date.now();
@@ -432,27 +579,31 @@ async function loop() {
       const t0 = Date.now();
       let r;
       try { r = await fetch(`${base}/next?wait=2&v=${VERSION}`, { headers: HEADERS,signal:AbortSignal.timeout(6000) }); }
-      catch (_) { base = null; state.connected = false; continue; }
+      catch (_) { base = null; state.connected = false; updateBadge(); continue; }
       state.connected = true;
+      updateBadge();
       if (r.status === 204) {
-        // 正常情况下服务端会挂起约 20 秒才回 204；如果回得太快（对面不对劲），退避，绝不空转
-        if (Date.now() - t0 < 1000) { misses += 1; await sleep(Math.min(5000, 500 * misses)); if (misses > 20) { base = null; break; } }
+        // 正常情况下服务端会挂起约 2 秒才回 204；如果回得太快（对面不对劲），退避，绝不空转
+        if (Date.now() - t0 < 1000) { misses += 1; await sleep(Math.min(5000, 500 * misses)); if (misses > 20) { base = null; state.connected = false; updateBadge(); break; } }
         else misses = 0;
         continue;
       }
-      if (!r.ok) { base = null; continue; }
+      if (!r.ok) { base = null; state.connected = false; updateBadge(); continue; }
       misses = 0;
       const job = await r.json();
       log("收到任务", job.account ? "账号 " + job.account.op : job.cookie ? "读 " + job.cookie : (job.method || "GET") + " " + new URL(job.url).pathname);
-      state.lastJob = Date.now(); state.jobs += 1;
+      state.lastJob = Date.now(); state.jobs += 1; state.taskError = "";
+      updateBadge();
       const out = await handle(job);
+      if (out?.error) { state.lastError = String(out.error); state.taskError = String(out.error); }
       try {
         const delivered=await fetch(`${base}/result`, { method: "POST", headers: { ...HEADERS, "Content-Type": "text/plain" }, body: JSON.stringify(out),signal:AbortSignal.timeout(5000) });
-        if(!delivered.ok){state.lastError='结果所属本机任务已结束：'+delivered.status;base=null;}
+        if(!delivered.ok){state.lastError='结果所属本机任务已结束：'+delivered.status;state.taskError=state.lastError;base=null;state.connected=false;}
       }
-      catch (e) { state.lastError = String(e); base = null; continue; }
+      catch (e) { state.lastError = String(e); state.taskError = String(e); base = null; state.connected = false; updateBadge(); continue; }
+      updateBadge();
     }
-  } finally { running = false; }
+  } finally { running = false; state.connected = false; updateBadge(); }
 }
 
 // 唤醒：每 30 秒一次的闹钟、平台页面每几秒发来的「心跳」、以及用户打开平台页面时
@@ -461,7 +612,22 @@ chrome.alarms.create("taobao-cli-poll", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "taobao-cli-poll") {loop();jdBackgroundLoop();jdIdentityBackgroundLoop();} });
 chrome.runtime.onMessage.addListener((msg, _s, reply) => {
   if (msg && msg.type === "tick") {loop();jdBackgroundLoop();jdIdentityBackgroundLoop();}
-  if (msg && msg.type === "status") reply({ ...state, base });
+  if (msg && msg.type === "status") {
+    reply({
+      ...state,
+      base,
+      busy: inFlight > 0,
+      jd: typeof jdState !== "undefined" ? { ...jdState } : null,
+      jdIdentity: typeof jdIdentityState !== "undefined" ? { ...jdIdentityState } : null,
+    });
+  }
+  if (msg && msg.type === "clear-errors") {
+    state.taskError = ""; state.lastError = "";
+    if (typeof jdState !== "undefined") { jdState.taskError = ""; jdState.lastError = ""; }
+    if (typeof jdIdentityState !== "undefined") { jdIdentityState.taskError = ""; jdIdentityState.lastError = ""; }
+    updateBadge();
+    reply({ ok: true });
+  }
   if(msg?.type==='login-status'){
     const operation=msg.scope==='jd' ? currentJDLoginStatus(!!msg.force) : currentLoginStatus(msg.scope,!!msg.force);
     operation.then(status=>reply({status}),error=>reply({error:String(error.message || error)}));

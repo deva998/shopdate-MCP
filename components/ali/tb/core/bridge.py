@@ -17,6 +17,7 @@ import json
 import json as _json   # BridgeSession.post 的参数名叫 json（和 curl_cffi 一致），会遮住模块名
 import queue
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -219,6 +220,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(403, '{"error":"forbidden"}')
         url = urlsplit(self.path)
         version = parse_qs(url.query).get("v", [""])[0]
+        if url.path in ("/hello", "/next") and version and version_tuple(version) < version_tuple(min_version(self.server.platform)):
+            return self._send(426, json.dumps({"error": "extension_upgrade_required", "required": min_version(self.server.platform), "received": version}))
         if version:   # 插件报的自己的版本
             self.server.extension_version = version
         if url.path == "/hello":
@@ -231,12 +234,23 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(hello))
         if url.path == "/next":
             self.server.extension_seen.set()
-            wait = min(max(float(parse_qs(url.query).get("wait", ["20"])[0]), 0.0), 25.0)
-            try:
-                job = self.server.jobs.get(timeout=wait)
-            except queue.Empty:
-                return self._send(204)
+            # 控制单次长轮询在 2 秒内，避免 MCP 子进程退出后扩展端仍挂在旧进程上导致下条命令空等
+            wait = min(max(float(parse_qs(url.query).get("wait", ["2"])[0]), 0.0), 2.0)
+            deadline = time.monotonic() + wait
+            while True:
+                remaining = deadline - time.monotonic()
+                try:
+                    job = self.server.jobs.get(timeout=max(0.0, remaining))
+                except queue.Empty:
+                    return self._send(204)
+                # 丢弃已超时取消、不再有等待者的旧任务，避免浏览器白跑
+                if job["id"] in self.server.pending:
+                    break
+                if time.monotonic() >= deadline:
+                    return self._send(204)
             self.server.taken[job["id"]] = job
+            if job["id"] in self.server.pending:
+                self.server.pending[job["id"]]["claimed_at"] = time.monotonic()
             _dbg(self.server.platform, f"插件取走任务 {_what(job)}")
             return self._send(200, json.dumps(job))
         self._send(404)
@@ -307,19 +321,24 @@ class BridgeServer(ThreadingHTTPServer):
         self._thread.start()
 
     def stop(self) -> None:
-        self.shutdown()
-        self.server_close()
-        lock = getattr(self, "_lock", None)
-        if lock is not None:
-            lock.release()
-            self._lock = None
+        try:
+            if self._thread is not None and self._thread.is_alive():
+                self.shutdown()
+                self._thread.join()
+            self.server_close()
+        finally:
+            lock = getattr(self, "_lock", None)
+            if lock is not None:
+                lock.release()
+                self._lock = None
 
     SLOW_NOTICE_AFTER = 8.0
 
     def submit(self, job: dict, timeout: float) -> dict:
         """派发一个任务（取数 {"url"} 或读 cookie {"cookie"}）并等结果。launch 告诉插件从哪个平台页面发。"""
         job_id = uuid.uuid4().hex
-        waiter = {"event": threading.Event(), "result": None}
+        started = time.monotonic()
+        waiter = {"event": threading.Event(), "result": None, "started_at": started}
         self.pending[job_id] = waiter
         _dbg(self.platform, f"派发任务 {_what(job)}")
         self.jobs.put({"id": job_id, "launch": self.platform.launch_url, **job})
@@ -329,8 +348,21 @@ class BridgeServer(ThreadingHTTPServer):
                 import sys
                 print(f"… {self.platform.display}响应比较慢，还在等浏览器返回（网络慢时一个请求可能要十几秒）", file=sys.stderr)
                 if not waiter["event"].wait(max(0.0, timeout - first)):
-                    raise BridgeTimeout(f"浏览器插件在 {int(timeout)} 秒内没有返回结果。请确认 Chrome 开着、网络能打开{self.platform.display}。")
-            return waiter["result"]
+                    stage = "waiting_result" if job_id in self.taken else "waiting_claim" if self.extension_seen.is_set() else "waiting_extension"
+                    detail = {
+                        "waiting_extension": "插件尚未连接本次本机服务（请确认 Chrome 已打开且数据桥扩展处于启用状态）",
+                        "waiting_claim": "插件已连接，但尚未领取本次任务（可能有其他任务正在执行或浏览器繁忙）",
+                        "waiting_result": f"任务已领取，但页面执行或结果回传尚未完成（请检查网络或 Chrome 中{self.platform.display}是否触发登录/验证）",
+                    }[stage]
+                    raise BridgeTimeout(f"浏览器插件在 {timeout:g} 秒内没有返回结果。阶段={stage}：{detail}；不据此判定登录失效。")
+            result = waiter["result"]
+            if isinstance(result, dict):
+                result["bridge_timings"] = {
+                    "total_ms": round((time.monotonic() - started) * 1000),
+                    "claim_ms": round((waiter["claimed_at"] - started) * 1000) if "claimed_at" in waiter else None,
+                    "execution_ms": round((time.monotonic() - waiter["claimed_at"]) * 1000) if "claimed_at" in waiter else None,
+                }
+            return result
         finally:
             self.pending.pop(job_id, None)
 

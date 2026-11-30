@@ -1,5 +1,7 @@
 // 命令行打招呼时报的名字 -> 平台（显示「正在服务」哪个工具）
 const TOOLS = [
+  ["jd-cli", "京东商智", "店铺经营与报表数据"],
+  ["jd-stores-cli", "京东身份", "京东商智店铺核验"],
   ["stores-cli", "店铺身份识别", "京东商智与生意参谋"],
   ["sycm-cli", "生意参谋", "店铺经营数据"],
   ["alimama-cli", "万相台", "广告报表、在投计划（只读）"],
@@ -11,14 +13,68 @@ const TOOLS = [
 ];
 
 document.getElementById('version').textContent='v'+chrome.runtime.getManifest().version;
-chrome.runtime.sendMessage({ type: "status" }, (st) => {
-  const el = document.getElementById("s");
-  if (chrome.runtime.lastError || !st) { el.textContent = "后台未响应，请在扩展程序页重新加载本插件。"; return; }
-  const name = (TOOLS.find((t) => t[0] === st.app) || [st.app, st.app])[1];
-  el.textContent = st.connected
-    ? `任务连接：${name}（已处理 ${st.jobs} 个请求）`
-    : '任务：待命。账号登录状态见各账号右侧圆点。';
-});
+function renderBridgeStatus() {
+  chrome.runtime.sendMessage({ type: "status" }, (st) => {
+    const el = document.getElementById("s");
+    el.textContent = "";
+    if (chrome.runtime.lastError || !st) { el.textContent = "后台未响应，请在扩展程序页重新加载本插件。"; return; }
+    const box = document.createElement("div");
+    box.className = "status-box";
+    const aliName = (TOOLS.find((t) => t[0] === st.app) || [st.app, st.app || "阿里系"])[1];
+    const channels = [
+      {
+        label: "京东数据",
+        busy: !!st.jd?.running,
+        connected: !!st.jd?.connected,
+        jobs: st.jd?.jobs || 0,
+        err: st.jd?.taskError || "",
+        detail: st.jd?.running ? "取数中…" : st.jd?.connected ? "已连接本机服务" : "待命",
+      },
+      {
+        label: "京东身份",
+        busy: !!st.jdIdentity?.running,
+        connected: !!st.jdIdentity?.connected,
+        jobs: st.jdIdentity?.jobs || 0,
+        err: st.jdIdentity?.taskError || "",
+        detail: st.jdIdentity?.running ? "核验中…" : st.jdIdentity?.connected ? "已连接本机服务" : "待命",
+      },
+      {
+        label: "阿里通道",
+        busy: !!st.busy,
+        connected: !!st.connected,
+        jobs: st.jobs || 0,
+        err: st.taskError || "",
+        detail: st.busy ? `${aliName}取数中…` : st.connected ? `已连接：${aliName}` : "待命",
+      },
+    ];
+    for (const ch of channels) {
+      const line = document.createElement("div");
+      line.className = "status-line";
+      const dot = document.createElement("span");
+      dot.className = "dot " + (ch.busy ? "busy" : ch.err ? "err" : ch.connected ? "on" : "");
+      const text = document.createElement("span");
+      text.className = "n";
+      text.textContent = `${ch.label}：${ch.detail}`;
+      const cnt = document.createElement("small");
+      cnt.textContent = ch.jobs ? `已处理 ${ch.jobs}` : "";
+      line.append(dot, text, cnt);
+      box.append(line);
+    }
+    const errs = channels.filter((c) => c.err).map((c) => `${c.label}：${c.err}`);
+    if (errs.length) {
+      const errBox = document.createElement("div");
+      errBox.className = "err-box";
+      const errText = document.createElement("span");
+      errText.textContent = "最近异常：" + errs.join("；");
+      errBox.append(errText, button("清除", () => {
+        chrome.runtime.sendMessage({ type: "clear-errors" }, () => renderBridgeStatus());
+      }));
+      box.append(errBox);
+    }
+    el.append(box);
+  });
+}
+renderBridgeStatus();
 
 // ---- 账号切换 ----
 const LOGIN_URL = { taobao: "https://login.taobao.com/", "1688": "https://login.1688.com/" };
@@ -84,7 +140,11 @@ async function renderJD(force=false){
         await chrome.tabs.create({url:result.ok.loginUrl});window.close();
       }finally{add.disabled=false;}
     });
-    addRow.append(add);box.append(addRow);
+    const openBtn=button('打开商智',async()=>{
+      const active=accounts.find(a=>a.active && a.tab_id);
+      await openJD(active?.tab_id);window.close();
+    });
+    addRow.append(add,openBtn);box.append(addRow);
   }
   draw(cached,{state:'checking',detail:'正在核验当前账号，账号名称与状态分开显示'});
   const result=await askJD('list',{force});
@@ -226,6 +286,7 @@ async function checkAccounts() {
   control.disabled=true;
   checking = true;
   try {
+    renderBridgeStatus();
     await renderAccounts();
     for(const scope of ['taobao','1688']){delete loginStates[scope];loadLoginState(scope,true);}
     await renderJD(true);

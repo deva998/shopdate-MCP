@@ -1,7 +1,11 @@
 <!doctype html><meta charset="utf-8">
 <style>body{margin:0;padding:16px;width:380px;font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#202124;background:#fff}
 h1{font-size:14px;margin:0 0 6px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#aaa}
-.on{background:#0f9960}
+.on{background:#0f9960}.busy{background:#1a73e8}.err{background:#c23030}
+.status-box{font-size:12px;background:#f8f9fa;border:1px solid #eceff1;border-radius:6px;padding:6px 8px;margin-bottom:6px}
+.status-line{display:flex;align-items:center;gap:6px;margin:2px 0}.status-line .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.err-box{margin-top:4px;padding:4px 6px;border-radius:4px;background:#fdecea;color:#c23030;font-size:12px;display:flex;align-items:flex-start;gap:6px}
+.err-box span{flex:1;word-break:break-word}
 .acc{border-top:1px solid #eee;margin-top:8px;padding-top:6px}.acc h2{font-size:13px;margin:0 0 2px}
 .row{display:flex;align-items:center;gap:6px;margin:3px 0}.row .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row small{color:#777}.row small.bad{color:#c23030;flex:none;max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cur{color:#0f9960;font-weight:600}.st{flex:none;width:9px;height:9px;border-radius:50%;background:#ccc}.st.on{background:#0f9960}.bad{color:#c23030}button{font:12px inherit;padding:1px 8px;cursor:pointer}

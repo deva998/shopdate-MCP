@@ -138,17 +138,102 @@ async def doctor_diagnostics(platform, store, *, execute_fn=None, identity_budge
     return code, output, err + ('\n' if err and perr else '') + perr
 
 
+def _json_summary(raw: str) -> tuple[str, str] | None:
+    """若输出为合法 JSON（object/array），返回 (完整JSON原文, 精简结构化摘要)。"""
+    stripped = raw.strip()
+    if not stripped or stripped[0] not in "{[":
+        return None
+    try:
+        data = json.loads(stripped)
+    except ValueError:
+        return None
+    if not isinstance(data, (dict, list)):
+        return None
+    lines = ["【结构化 JSON 摘要】"]
+    if isinstance(data, dict):
+        keys = list(data.keys())
+        lines.append(f"顶层类型：object，共 {len(keys)} 个字段：{', '.join(keys[:20])}" + (" …" if len(keys) > 20 else ""))
+        scalars: list[str] = []
+        collections: list[str] = []
+        for k, v in data.items():
+            if isinstance(v, list):
+                sample_keys = ""
+                if v and isinstance(v[0], dict):
+                    ks = list(v[0].keys())[:10]
+                    sample_keys = f"（首项字段：{', '.join(ks)}{' …' if len(v[0]) > 10 else ''}）"
+                collections.append(f"  - {k}: list[{len(v)}]{sample_keys}")
+            elif isinstance(v, dict):
+                ks = list(v.keys())[:10]
+                collections.append(f"  - {k}: dict({len(v)} 键：{', '.join(ks)}{' …' if len(v) > 10 else ''})")
+            elif len(scalars) < 12:
+                val = json.dumps(v, ensure_ascii=False)
+                if len(val) > 120:
+                    val = val[:117] + "…"
+                scalars.append(f"  - {k}: {val}")
+        if scalars:
+            lines.append("关键字段：\n" + "\n".join(scalars))
+        if collections:
+            lines.append("集合字段：\n" + "\n".join(collections[:15]))
+    else:
+        lines.append(f"顶层类型：array，共 {len(data)} 条记录")
+        if data and isinstance(data[0], dict):
+            ks = list(data[0].keys())[:15]
+            lines.append(f"首项字段：{', '.join(ks)}" + (" …" if len(data[0]) > 15 else ""))
+        preview = json.dumps(data[:3], ensure_ascii=False, indent=2)
+        if len(preview) > HEAD // 2:
+            preview = preview[:HEAD // 2] + "\n…"
+        lines.append("前 3 条样本：\n" + preview)
+    summary = "\n".join(lines)
+    if len(summary) > HEAD:
+        summary = summary[:HEAD] + "\n…"
+    return stripped, summary
+
+
+async def resolve_unique_jd_store(execute_fn=None) -> tuple[str, str]:
+    """当未传 store 时尝试自动识别当前浏览器唯一已登录的京东店铺；非唯一或失败立即报错，绝不猜测。"""
+    execute_fn = execute_fn or execute
+    code, listing, err = await execute_fn(tb_argv("stores", "list", "--platform", "jd"), timeout=15)
+    if code != 0:
+        raise ToolError("京东取数未指定 store，且自动识别当前店铺失败；请先调用 stores 列出 store_key。\n" + (err or listing).strip())
+    try:
+        payload = json.loads(listing)
+        items = [s for s in (payload.get("stores") or []) if isinstance(s, dict) and s.get("store_key")]
+    except (ValueError, AttributeError, TypeError) as ex:
+        raise ToolError("京东取数未指定 store，且无法解析当前店铺身份；请先调用 stores 列出 store_key。") from ex
+    unique = {s["store_key"]: s for s in items}
+    if len(unique) == 1:
+        only = next(iter(unique.values()))
+        raw_label = only.get("shop_name") or only.get("name") or only.get("store_name") or only["store_key"]
+        label = " ".join(str(raw_label).split())
+        return only["store_key"], f"{label} ({only['store_key']})"
+    if not unique:
+        raise ToolError("当前浏览器未检测到已登录的京东商智店铺，无法自动绑定 store；请先登录京东商智并调用 stores 核对。")
+    choices = "、".join(f"{(s.get('shop_name') or s.get('name') or s['store_key'])}[{s['store_key']}]" for s in unique.values())
+    raise ToolError(f"当前检测到多个京东店铺（{choices}），必须明确指定 store 参数以防串店。")
+
+
 def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
-    """拼出交回给 AI 的文字；太长就整份存文件，只交回开头。退出码不是 0 时按出错交回（客户端会标成失败）。"""
+    """拼出交回给 AI 的文字；太长就整份存文件（合法 JSON 存 .json 并返回结构摘要），退出码不是 0 时按出错交回。"""
     text = out.strip()
-    if err.strip():
-        text += ("\n\n" if text else "") + "【过程信息】\n" + err.strip()
+    err_text = err.strip()
+    if err_text:
+        text += ("\n\n" if text else "") + "【过程信息】\n" + err_text
     if len(text) > INLINE:
         folder = state_root() / "mcp-output"
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^0-9A-Za-z._-]+', '_', slug)[:60]}.txt"
-        path.write_text(text, encoding="utf-8")
-        text = text[:HEAD] + f"\n\n……输出共 {len(text)} 字，太长，只给了开头。完整内容在：{path}"
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^0-9A-Za-z._-]+', '_', slug)[:60]}"
+        parsed = _json_summary(out)
+        if parsed is not None:
+            raw_json, summary = parsed
+            path = folder / f"{stamp}.json"
+            path.write_text(raw_json, encoding="utf-8")
+            text = summary + f"\n\n……原始 JSON 共 {len(raw_json)} 字，已完整保存为合法 JSON：{path}"
+            if err_text:
+                text += "\n\n【过程信息】\n" + (err_text[:1500] + ("…" if len(err_text) > 1500 else ""))
+        else:
+            path = folder / f"{stamp}.txt"
+            path.write_text(text, encoding="utf-8")
+            text = text[:HEAD] + f"\n\n……输出共 {len(text)} 字，太长，只给了开头。完整内容在：{path}"
     text = f"$ {title}\n" + (text or "（没有输出）")
     if code != 0:
         raise ToolError(text + f"\n\n（退出码 {code}）")
@@ -184,6 +269,7 @@ def build() -> MCPServer:
     mcp = MCPServer(name=server_key(), title=f"shopdate-cli · 京东（{label}）", instructions=instructions())
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
     plat_doc = f"平台：{'、'.join(f'{n}（{display(n)}）' for n in names)}" + ("，只有一个时可以不填。" if len(names) == 1 else "。")
+    help_cache: dict[tuple[str, str], str] = {}
 
     @mcp.tool(description="检查能不能取数：浏览器插件装没装、连不连得上、平台登录状态。出问题时先跑它，按提示处理。" + plat_doc,
               annotations=ro)
@@ -197,12 +283,17 @@ def build() -> MCPServer:
               annotations=ro)
     async def commands(platform: str = "", command: str = "") -> str:
         p = pick(platform)
+        key = (p, command.strip())
+        if key in help_cache:
+            return help_cache[key]
         argv = [p, command, "--help"] if command else [p, "--help"]
         code, out, err = await execute(tb_argv(*argv), timeout=60)
-        return deliver("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
+        rendered = deliver("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
+        help_cache[key] = rendered
+        return rendered
 
-    @mcp.tool(description="运行一条只读命令。必须明确 platform 和 store（stores 返回的 store_key）。京东示例：platform=jd, command=shop-overview, store=jd:mall:123, args=[--date,2026-10-17]；日期项需为字符串。"
-                          "参数照 commands 给出的写，一个参数一项。输出太长时会存成文件，返回开头和文件位置；"
+    @mcp.tool(description="运行一条只读命令。必须明确 platform=jd；推荐指定 store（stores 返回的 store_key），若当前浏览器仅登录唯一京东店铺且未传 store 将自动核验绑定，多店铺时必须显式指定。京东示例：platform=jd, command=shop-overview, store=jd:mall:123, args=[--date,2026-10-17]；日期项需为字符串。"
+                          "参数照 commands 给出的写，一个参数一项。输出太长时会存成文件（合法 JSON 存为 .json 并返回结构摘要）；"
                           "要整份明细时可以加 --out 文件名。修改店铺的操作（如带 --execute 的）不能在这里运行。" + plat_doc,
               annotations=ro)
     async def run(command: str, args: list[str] | None = None, platform: str = "", store: str = "") -> str:
@@ -211,28 +302,26 @@ def build() -> MCPServer:
             raise ToolError(DENY[command])
         if "--execute" in args:
             raise ToolError("带 --execute 的是修改店铺的操作，不能通过 AI 运行。请在终端里自己确认后运行。")
-        import json
-        from .core.stores import choose_store, verify_identity
-        expected=None
-        if p=="jd":
-            if command in ("panorama","refund-review","refund-cohort","refund-enrich","after-sales-list","order-list","order-review","product-diagnosis","inventory-sku","shop-overview","shop-realtime","daily-check","weekly-review","product-items","product-full","traffic-sources","traffic-tree","traffic-channels","new-products-sku","new-products-spu","new-products-review","product-test","product-compare-files") and not store:
-                raise ToolError('京东取数必须指定 store；先调用 stores 列出 store_key。')
+        auto_bound_label = ""
+        if p == "jd":
             if "--store" in args:
-                raise ToolError('请使用 MCP 的 store 参数绑定店铺，不在 args 中重复传 --store。')
-            if store:args=[*args,"--store",store]
-        elif p=="sycm":
-            if not store:raise ToolError('请先列出 stores，再指定生意参谋账号 store_key；账号昵称不等于已验证店铺名。')
-            c,listing,e=await execute(tb_argv('stores','list','--platform','sycm'),timeout=30)
-            if c:raise ToolError(e or listing)
-            try:expected=choose_store(json.loads(listing)['stores'],'sycm',store)
-            except (ValueError,KeyError) as ex:raise ToolError(str(ex)) from ex
+                raise ToolError("请使用 MCP 的 store 参数绑定店铺，不在 args 中重复传 --store。")
+            needs_store = command in (
+                "panorama", "refund-review", "refund-cohort", "refund-enrich", "after-sales-list",
+                "order-list", "order-review", "product-diagnosis", "inventory-sku", "shop-overview",
+                "shop-realtime", "daily-check", "weekly-review", "product-items", "product-full",
+                "traffic-sources", "traffic-tree", "traffic-channels", "new-products-sku",
+                "new-products-spu", "new-products-review", "product-test", "product-compare-files",
+            )
+            if needs_store and not store:
+                store, auto_bound_label = await resolve_unique_jd_store()
+            if store:
+                args = [*args, "--store", store]
         code, out, err = await execute(tb_argv(p, command, *args))
-        if expected:
-            c,listing,e=await execute(tb_argv('stores','list','--platform','sycm'),timeout=30)
-            if c:raise ToolError('取数后无法确认账号身份，未输出结果。')
-            try:verify_identity(expected,choose_store(json.loads(listing)['stores'],'sycm',expected['store_key']))
-            except (ValueError,KeyError) as ex:raise ToolError('账号发生变化，未输出本次结果。') from ex
-        return deliver(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
+        rendered = deliver(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
+        if auto_bound_label:
+            return f"（已自动绑定当前唯一京东店铺：{auto_bound_label}）\n" + rendered
+        return rendered
 
     @mcp.tool(description="只列出当前京东商智身份。platform只支持jd，省略也只查京东。返回store_key供run绑定；淘宝/天猫身份请调用独立shopdate-symc（sycm-cli）MCP。", annotations=ro)
     async def stores(platform: str = "") -> str:
@@ -240,34 +329,6 @@ def build() -> MCPServer:
         params=['stores','list','--platform',platform]
         code,out,err=await execute(tb_argv(*params),timeout=30)
         return deliver('tb '+' '.join(params),code,out,err,slug='stores-'+platform)
-
-    @mcp.tool(description="仅淘宝及1688账号管理；不支持京东账号切换。账号存在用户浏览器的取数桥插件里。action=list 列出存过的账号和现在登录的是谁；"
-                          "action=use 换成存过的某个账号（name 填 list 里的名字）；action=save 把浏览器里现在登录的账号存下来（name 是起的名字）；"
-                          "action=check 查存下的账号还在不在（不切换，不填 name 就全部查）。"
-                          "淘宝/天猫（含千牛、生意参谋、达摩盘、万相台）一组，1688 一组，1688 的把 is_1688 设为 true。"
-                          "用户说「用某某店 / 某某账号的数据」时，先 list 找到对应的名字，再 use，然后再取数。"
-                          "账号过期时不能替用户登录：请用户在浏览器里点插件图标重新登录。",
-              annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
-    async def account(action: str = "list", name: str = "", is_1688: bool = False) -> str:
-        if action not in ("list", "use", "save", "check"):
-            raise ToolError("action 只能是 list、use、save 或 check。")
-        if action == "use" and not name:
-            raise ToolError("换账号要给 name（先用 action=list 看有哪些名字）。")
-        argv = ["account", action] + ([name] if name else []) + (["--1688"] if is_1688 and action != "list" else [])
-        code, out, err = await execute(tb_argv(*argv), timeout=180)
-        return deliver("tb " + " ".join(argv), code, out, err, slug=f"account-{action}")
-
-    @mcp.tool(name="modules", description="工具模块：action=list 列出全部工具、哪些打开了；action=enable 打开 names 里的工具，没装的会自动下载（要先征得用户同意）。"
-                          "打开后要用户完全退出再重开 AI 助手才能用到新工具。",
-              annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
-    async def modules_tool(action: str = "list", names: list[str] | None = None) -> str:
-        if action not in ("list", "enable"):
-            raise ToolError("action 只能是 list 或 enable（关闭请用户自己在终端运行 tb modules disable）。")
-        argv = ["modules", action, *(names or [])]
-        if action == "enable" and not names:
-            raise ToolError("要打开哪些工具？names 填模块名，如 [\"alimama\"]。")
-        code, out, err = await execute(tb_argv(*argv), timeout=60)
-        return deliver("tb " + " ".join(argv), code, out, err, slug=f"modules-{action}")
 
     @mcp.tool(description="分析方法：做整份报告（日检、周复盘、单品诊断、测款、退货归因等）前先看。不带 topic 列出全部主题；"
                           "带 topic 给出这个主题的取数步骤、计算方法、报告格式和已验证范围/剩余缺口；topic=完整指南返回全文。",

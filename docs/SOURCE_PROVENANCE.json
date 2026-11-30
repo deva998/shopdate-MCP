@@ -1,5 +1,5 @@
 {
-  "release": "v1.3.0",
+  "release": "v1.3.1",
   "upstream": {
     "url": "https://github.com/rakei076/sycm-cli",
     "license": "MIT",
@@ -837,7 +837,8 @@
     "v1.1.0: retain portable installation patches, bridge identity, MCP-only instructions and existing JD business behavior; adapt synthetic tests to package-relative paths",
     "v1.1.1: public ZIP Windows cold online installation and MCP validation recorded; docs/checksums only, program/dependency/installer bytes unchanged from v1.1.0; raw diagnostic identities and local logs excluded",
     "v1.2.0: move the shared Chrome payload and public bridge config to root extension/; preserve payload bytes/key/ID and both tb packages; update JD contract path resolution and installer/diagnostic/docs paths; tests remain outside release; existing loaded extension paths and browser storage are untouched",
-    "v1.3.0: reviewed generic JD CPS day/week/month/custom field and trend contracts only; preserve root extension resolver, public key/ID and prior sanitized capacity metadata; no private report/adapter, account UI changes or raw acceptance receipts included; source sample status is not this release live acceptance"
+    "v1.3.0: reviewed generic JD CPS day/week/month/custom field and trend contracts only; preserve root extension resolver, public key/ID and prior sanitized capacity metadata; no private report/adapter, account UI changes or raw acceptance receipts included; source sample status is not this release live acceptance",
+    "v1.3.1: local bridge and MCP maintenance, security challenge stop, inventory reuse, and status UI; original source hashes describe inputs, final bytes recorded by SHA256SUMS.json"
   ],
   "excluded": [
     "runtime state",

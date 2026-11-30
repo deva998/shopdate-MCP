@@ -1,0 +1,112 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const source = fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8');
+const worker = source.slice(source.indexOf('async function silentWorkerFetch'), source.indexOf('async function runInPage(job)'));
+const dispatcher = source.slice(source.indexOf('async function runInPageInner'), source.indexOf('\nasync function ', source.indexOf('async function runInPageInner') + 1));
+const launch = 'https://sycm.taobao.com/';
+const request = {launch, url: launch + 'test.json', method: 'GET'};
+
+function fixture(response) {
+  const calls = {background: 0, page: 0, rulesRemoved: 0};
+  const context = vm.createContext({
+    URL, Date, AbortSignal, silentRuleSeq: 19000,
+    SITES: {[launch]: {}}, hostOf: url => new URL(url).hostname,
+    isLoginPage: url => url.includes('login.taobao.com'),
+    findExistingSiteTab: async () => null,
+    launchTab: async () => ({id: 42}), pageFetch() {},
+    fetch: async () => {
+      calls.background++;
+      if (response instanceof Error) throw response;
+      return {status: 200, redirected: false, url: request.url, text: async () => response.body, ...response};
+    },
+    chrome: {
+      tabs: {TAB_ID_NONE: -1}, runtime: {id: 'mock-extension'},
+      scripting: {executeScript: async () => {
+        calls.page++;
+        return [{result: {status: 200, text: '{"ok":true}'}}];
+      }},
+      declarativeNetRequest: {updateSessionRules: async rule => {
+        if (!rule.addRules) calls.rulesRemoved++;
+      }},
+    },
+  });
+  vm.runInContext(worker + dispatcher, context);
+  return {calls, run: job => context.runInPageInner(job)};
+}
+
+test('platform verification stops before the page channel and releases the temporary header rule', async () => {
+  for (const response of [
+    {body: '{"rgv587_flag":true}'},
+    {body: '{"code":"FAIL_SYS_USER_VALIDATE"}'},
+    {body: '<html>RGV587_ERROR</html>'},
+    {status: 403, body: '<html>blocked</html>'},
+    {status: 429, body: ''},
+  ]) {
+    const {calls, run} = fixture(response);
+    const out = await run(request);
+    assert.equal(out.security_verification, true);
+    assert.deepEqual(calls, {background: 1, page: 0, rulesRemoved: 1});
+  }
+});
+
+test('ordinary login responses still use the page channel once', async () => {
+  const {calls, run} = fixture({body: '{"notLogin":true}'});
+  assert.equal((await run(request)).status, 200);
+  assert.deepEqual(calls, {background: 1, page: 1, rulesRemoved: 1});
+});
+
+test('known real-time source timeout releases the rule and never switches channels', async () => {
+  const {calls, run} = fixture(Object.assign(new Error('offline fixture'), {name: 'TimeoutError'}));
+  const out = await run({...request, url: launch + 'flow/v5/live/shop/source/tree/v3.json'});
+  assert.equal(out.timeout, true);
+  assert.deepEqual(calls, {background: 1, page: 0, rulesRemoved: 1});
+});
+
+test('inventory batches and the following query reuse one owned page and recheck identity', async () => {
+  const identity = {platform: 'jd', store_key: 'jd:mall:1'};
+  const calls = {create: 0, identity: 0, stock: 0};
+  const context = vm.createContext({
+    URL, Date, clearTimeout,
+    setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+    readJDIdentity() {},
+    sameStore: (expected, actual) => expected.store_key === actual.store_key,
+    chrome: {
+      tabs: {
+        query: async () => [{id: 1, status: 'complete', url: 'https://jdsz.jd.com/szweb/view/index/home.html'}],
+        create: async () => { calls.create++; return {id: 2}; },
+        update: async () => {},
+        get: async () => ({id: 2, status: 'complete', url: 'https://wares-jdm.jd.com/ware/wareList'}),
+        remove: async () => {},
+      },
+      scripting: {executeScript: async ({func}) => {
+        if (func.name === 'readJDIdentity') { calls.identity++; return [{result: identity}]; }
+        if (func.name === 'inventoryPageShellReady') return [{result: {ready: true}}];
+        assert.equal(func.name, 'inventoryPageRead');
+        calls.stock++;
+        return [{result: {status: 200, text: '{}', request_started_at: new Date().toISOString()}}];
+      }},
+    },
+  });
+  const code = fs.readFileSync(path.join(__dirname, '../extension/jd-inventory.js'), 'utf8');
+  vm.runInContext(code, context);
+  async function read(product, extra) {
+    const args = {
+      operation: 'registered-api', transport: 'background-native', probe_key: 'inventory-sku',
+      url: vm.runInContext('JD_INVENTORY_URL', context), launch: vm.runInContext('JD_INVENTORY_PAGE', context),
+      method: 'POST', expected_store: identity, inventory_product_id: product,
+      requested_after: new Date().toISOString(), body: JSON.stringify(context.inventoryBody(product)),
+      ...extra,
+    };
+    return context.runJDInventoryJob(args);
+  }
+  const batch = 'a'.repeat(32);
+  assert.equal((await read('101', {inventory_batch: batch, inventory_batch_last: false})).status, 200);
+  assert.equal((await read('102', {inventory_batch: batch, inventory_batch_last: true})).status, 200);
+  const later = await read('103', {});
+  assert.ok(later.inventory_diagnostics.some(entry => entry.stage === 'idle-page-reused'));
+  assert.deepEqual(calls, {create: 1, identity: 6, stock: 3});
+});

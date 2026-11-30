@@ -85,11 +85,13 @@ async function runJDNativeJob(job,options={}) {
 }
 
 let jdLoopRunning=false;
-const jdState={running:false,lastError:'',lastJob:null};
+const jdState={connected:false,running:false,jobs:0,lastJobAt:0,lastError:'',taskError:'',lastJob:null};
 async function jdBackgroundLoop(){
   if(jdLoopRunning)return;
   jdLoopRunning=true;
   const base='http://127.0.0.1:47922',headers={'X-Dmp-Bridge':chrome.runtime.id};
+  const notifyBadge=()=>{if(typeof updateBadge==='function')updateBadge();};
+  let idleSince=0;
   try{
     let connected=false;
     for(;;){
@@ -97,28 +99,38 @@ async function jdBackgroundLoop(){
       if(!connected){
         const hello=await fetch(base+'/hello?v='+chrome.runtime.getManifest().version,{headers,signal:AbortSignal.timeout(1500)});
         if(!hello.ok || (await hello.json()).app!=='jd-cli')throw new Error('京东本机服务尚未就绪');
-        connected=true;
+        connected=true;jdState.connected=true;idleSince=0;notifyBadge();
       }
       const response=await fetch(base+'/next?wait=2&transport=background-native&v='+chrome.runtime.getManifest().version,{headers,signal:AbortSignal.timeout(4000)});
       // Empty is not disconnected. Inactive page timers may only tick every
       // thirty seconds; keep this worker alive to receive the next MCP job.
       if(response.status===204)continue;
       if(!response.ok)throw new Error('京东任务领取失败：'+response.status);
-      const job=await response.json();jdState.running=true;jdState.lastJob=job.id;jdState.lastError='';
+      const job=await response.json();
+      jdState.running=true;jdState.lastJob=job.id;jdState.lastJobAt=Date.now();jdState.jobs+=1;jdState.lastError='';jdState.taskError='';
+      notifyBadge();
       let out;
-      try{out=await (['api-probe','registered-api'].includes(job.operation)?runJDApiProbeJob(job):job.operation==='official-export'?runJDExportJob(job):runJDNativeJob(job));}catch(error){out={error:String(error.message || error)};jdState.lastError=out.error;}
+      try{out=await (['api-probe','registered-api'].includes(job.operation)?runJDApiProbeJob(job):job.operation==='official-export'?runJDExportJob(job):runJDNativeJob(job));}
+      catch(error){out={error:String(error.message || error)};jdState.lastError=out.error;jdState.taskError=out.error;}
       const delivered=await fetch(base+'/result',{method:'POST',headers:{...headers,'Content-Type':'text/plain'},body:JSON.stringify({id:job.id,...out}),signal:AbortSignal.timeout(5000)});
       jdState.running=false;
-      if(!delivered.ok)throw new Error('京东结果回传失败：'+delivered.status);
+      if(!delivered.ok){jdState.taskError='京东结果回传失败：'+delivered.status;notifyBadge();throw new Error(jdState.taskError);}
+      notifyBadge();
       }catch(error){
-        connected=false;jdState.running=false;jdState.lastError=String(error.message || error);
+        connected=false;jdState.connected=false;jdState.running=false;jdState.lastError=String(error.message || error);notifyBadge();
         // A command's subprocess disappears on completion. Discover its
         // replacement directly; never re-execute an already submitted job.
         const tabs=await chrome.tabs.query({url:'https://jdsz.jd.com/*'});
-        if(!tabs.length)break;
+        if(!tabs.length){
+          idleSince=idleSince || Date.now();
+          if(Date.now()-idleSince>120000)break;
+          await sleep(1500);
+          continue;
+        }
+        idleSince=0;
         await sleep(1000);
       }
     }
   }catch(error){jdState.lastError=String(error.message || error);}
-  finally{jdState.running=false;jdLoopRunning=false;}
+  finally{jdState.connected=false;jdState.running=false;jdLoopRunning=false;notifyBadge();}
 }
