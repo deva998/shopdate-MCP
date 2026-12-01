@@ -10,6 +10,52 @@ const dispatcher = source.slice(source.indexOf('async function runInPageInner'),
 const launch = 'https://sycm.taobao.com/';
 const request = {launch, url: launch + 'test.json', method: 'GET'};
 
+test('Shengyijing permits only the registered overview, item and merchant code export reads', () => {
+  const guards = source.slice(source.indexOf('const TOKENS'), source.indexOf('function sycmMtopReadAllowed'));
+  const context = vm.createContext({URL});
+  vm.runInContext(guards, context);
+  const origin = 'https://f0.shengejing.com';
+  const launch = origin + '/index.php?tab=12';
+  const url = origin + '/download.php?type=baobeiskuouteridtrans&dd=20261130';
+  const item = launch + '&func=bbtrans&iid=123&dd=20261201&ds=today&someday=&somedayrange1=&somedayrange2=&ddrange1=';
+  const job = {id: 'fixture', launch, url, method: 'GET'};
+  for (const target of [launch, item, url]) assert.equal(context.allowed({...job, url: target}), true);
+  for (const changes of [
+    {method: 'POST'}, {cookie: 'a'}, {body: ''}, {url: item.replace('bbtrans', 'edit')},
+    {url: url + '&iid=1'}, {url: url.replace('baobeiskuouteridtrans', 'baobeiskutrans')},
+    {url: url.replace(origin, 'https://example.com')},
+  ]) assert.equal(context.allowed({...job, ...changes}), false);
+});
+
+test('popup renders and refreshes only the supported Alibaba account scope', async () => {
+  const popup = fs.readFileSync(path.join(__dirname, '../extension/popup.js'), 'utf8');
+  const scopeSetup = popup.slice(popup.indexOf('// ---- 账号切换 ----'), popup.indexOf('const accMsg'));
+  const render = popup.slice(popup.indexOf('async function renderAccounts()'), popup.indexOf("document.getElementById('accounts-check').addEventListener"));
+  const requested = [];
+  const shops = {
+    taobao: {label: '淘宝/天猫', loggedIn: false},
+    '1688': {label: '1688', loggedIn: false},
+  };
+  const node = () => ({children: [], append(...children) {this.children.push(...children);},
+    set textContent(value) {this.children = []; this.text = value;}});
+  const accounts = node();
+  const context = vm.createContext({
+    document: {createElement: node, getElementById: id => id === 'accounts' ? accounts : node()},
+    askBg: async () => ({ok: {current: shops, scopes: {taobao: [], '1688': []}}}),
+    loginStates: {taobao: {state: 'offline'}},
+    checking: false, renderBridgeStatus() {}, renderJD: async () => {},
+    accMsg: message => assert.fail(message),
+    loadLoginState: (scope, force) => requested.push({scope, force}),
+    accountState: state => state || {state: 'offline'}, statusDot: node, button: node,
+  });
+  vm.runInContext(scopeSetup + render, context);
+  await context.renderAccounts();
+  assert.deepEqual(accounts.children.map(section => section.children[0].text), ['淘宝/天猫账号']);
+  await context.checkAccounts();
+  assert.ok(requested.some(entry => entry.scope === 'taobao' && entry.force));
+  assert.ok(requested.every(entry => entry.scope === 'taobao'));
+});
+
 function fixture(response) {
   const calls = {background: 0, page: 0, rulesRemoved: 0};
   const context = vm.createContext({

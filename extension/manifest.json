@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "shopdate-cli 数据桥",
   "short_name": "shopdate-cli",
-  "version": "0.9.68",
+  "version": "0.9.69",
   "description": "共用数据桥：生意参谋保持原只读功能；京东商智通过原生网页响应取数，支持平台与店铺身份核验。",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -22,7 +22,8 @@
     "https://passport.alibaba.com/*",
     "http://127.0.0.1/*",
     "https://jdsz.jd.com/*",
-    "https://*.jd.com/*"
+    "https://*.jd.com/*",
+    "https://f0.shengejing.com/*"
   ],
   "background": {
     "service_worker": "background.js"

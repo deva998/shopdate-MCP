@@ -14,6 +14,7 @@ const PORTS = [47831, 47832, 47833, 47834, 47835, 47836, 47837, 47838, 47839, 47
 // ---- 放行规则开始（tests/test_extension_release.py 会原样取出这一段运行，改动时保持自包含）----
 // MTOP 签名令牌和防 CSRF 参数：命令行要用它们算签名 / 带进参数。登录 cookie（cookie2 等）一概不读。
 const TOKENS = ["_m_h5_tk", "_m_h5_tk_enc", "_tb_token_"];
+const SHENGYIJING_LAUNCH = 'https://f0.shengejing.com/index.php?tab=12';
 // 每个平台一项：键 = 发请求用的「发射台」页面（平台域名下极轻的同域小文档）。
 //   ALLOWED  允许的 GET 地址；WRITE = 名字像写操作的路径（拒绝）；SERVICES = 只认这些 serviceId（1688）
 //   POSTS    允许的 POST 接口：字符串 = 精确路径，正则 = 只为带编号的路径（域名是发射台本身或 ALLOWED 里的接口域名）；没有这一项的平台不放行任何 POST
@@ -90,6 +91,7 @@ const SITES = {
 };
 
 function allowed(job) {
+  if (job.launch === SHENGYIJING_LAUNCH) return shengyijingAllowed(job);
   const site = SITES[job.launch];
   if (!site) return false;
   if (job.cookie) return !job.sycm_market_context && !job.sycm_market_observe && site.COOKIES.includes(job.cookie);
@@ -125,6 +127,25 @@ function allowed(job) {
     catch (_) { return false; }
   }
   return true;
+}
+function shengyijingAllowed(job) {
+  if (job.method !== 'GET' || Object.keys(job).some(key => !['id', 'launch', 'method', 'url'].includes(key))) return false;
+  if (job.url === SHENGYIJING_LAUNCH || /^https:\/\/f0\.shengejing\.com\/download\.php\?type=baobeiskuouteridtrans&dd=\d{8}$/.test(job.url)) return true;
+  let url;
+  try { url = new URL(job.url); } catch (_) { return false; }
+  if (url.origin !== 'https://f0.shengejing.com' || url.pathname !== '/index.php' || url.username || url.password || url.hash) return false;
+  const params = url.searchParams;
+  const keys = ['tab', 'func', 'iid', 'dd', 'ds', 'someday', 'somedayrange1', 'somedayrange2', 'ddrange1'];
+  if ([...params].length !== keys.length || keys.some(key => params.getAll(key).length !== 1)) return false;
+  if (params.get('tab') !== '12' || params.get('func') !== 'bbtrans' || !/^[1-9][0-9]{0,19}$/.test(params.get('iid')) || params.get('someday') !== '') return false;
+  const start = params.get('somedayrange1');
+  const end = params.get('somedayrange2');
+  const dd = params.get('dd');
+  const rangeStart = params.get('ddrange1');
+  if (params.get('ds') === 'today') return /^\d{8}$/.test(dd) && !start && !end && !rangeStart;
+  const format = /^\d{4}-\d{2}-\d{2}$/;
+  return params.get('ds') === '' && format.test(start) && format.test(end) && start <= end
+    && rangeStart === start.replaceAll('-', '') && dd === `${rangeStart}-${end.replaceAll('-', '')}`;
 }
 function sycmMtopReadAllowed(u) {
   try {
@@ -547,6 +568,35 @@ async function handle(job) {
     catch (e) { return { id: job.id, error: String(e.message || e) }; }
   }
   if (!allowed(job)) return { id: job.id, error: "插件拒绝：只允许已登记平台的只读接口。" };
+  if (job.launch === SHENGYIJING_LAUNCH) {
+    try {
+      const isExport = new URL(job.url).pathname === '/download.php';
+      const response = await fetch(job.url, {method: 'GET', credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(isExport ? 45000 : 25000)});
+      if (response.type === 'opaqueredirect' || response.status === 401 || response.status === 403) {
+        return {id: job.id, error: '生意经登录或验证状态有变化，请在原页面检查。'};
+      }
+      if (!response.ok || response.url !== job.url) return {id: job.id, error: `生意经详情页返回异常（${response.status}）。`};
+      const bytes = await response.arrayBuffer();
+      const contentType = response.headers.get('content-type') || '';
+      if (isExport) {
+        if (/text\/html/i.test(contentType) || bytes.byteLength > 25 * 1024 * 1024) {
+          return {id: job.id, error: '生意经导出未返回有效 CSV，或文件超过数据桥容量。'};
+        }
+        const data = new Uint8Array(bytes);
+        const chunks = [];
+        const chunkSize = 24 * 1024;
+        for (let offset = 0; offset < data.length; offset += chunkSize) {
+          chunks.push(btoa(String.fromCharCode(...data.subarray(offset, offset + chunkSize))));
+        }
+        return {id: job.id, browser: browserInfo(), status: response.status, landed: response.url, export_base64: chunks.join('')};
+      }
+      const prefix = new TextDecoder().decode(bytes.slice(0, 4096));
+      const charset = (contentType.match(/charset\s*=\s*["']?([\w-]+)/i) || prefix.match(/charset\s*=\s*["']?([\w-]+)/i))?.[1] || 'utf-8';
+      return {id: job.id, browser: browserInfo(), status: response.status, landed: response.url, text: new TextDecoder(charset).decode(bytes)};
+    } catch (_) {
+      return {id: job.id, error: '无法读取生意经详情页，请核对数据桥版本、权限与登录状态。'};
+    }
+  }
   try { return { id: job.id, browser: browserInfo(), ...(await runInPage(job)) }; }
   catch (e) { return { id: job.id, error: "插件执行失败：" + String(e) }; }
 }

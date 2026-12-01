@@ -77,7 +77,8 @@ function renderBridgeStatus() {
 renderBridgeStatus();
 
 // ---- 账号切换 ----
-const LOGIN_URL = { taobao: "https://login.taobao.com/", "1688": "https://login.1688.com/" };
+const ACCOUNT_SCOPES = ['taobao'];
+const LOGIN_URL = { taobao: "https://login.taobao.com/" };
 const accMsg = (text) => { document.getElementById("msg").textContent = text || ""; };
 const askBg = (msg) => new Promise((ok) => {
   const timer=setTimeout(()=>ok({error:'后台响应超时，请重新加载扩展后再试。'}),msg.op==='check' ? 60000 : 8000);
@@ -191,8 +192,9 @@ async function renderAccounts() {
   const box = document.getElementById("accounts");
   box.textContent = "";
   if (!res || res.error) { accMsg(res ? res.error : "后台没有响应"); return; }
-  // 淘宝在前（JS 会把「1688」这种数字键排到最前）
-  for (const [scope, cur] of Object.entries(res.ok.current).sort(([a], [b]) => (a === "taobao" ? -1 : b === "taobao" ? 1 : 0))) {
+  for (const scope of ACCOUNT_SCOPES) {
+    const cur = res.ok.current[scope];
+    if (!cur) continue;
     const sec = document.createElement("div");
     sec.className = "acc";
     const h = document.createElement("h2");
@@ -288,7 +290,7 @@ async function checkAccounts() {
   try {
     renderBridgeStatus();
     await renderAccounts();
-    for(const scope of ['taobao','1688']){delete loginStates[scope];loadLoginState(scope,true);}
+    for(const scope of ACCOUNT_SCOPES){delete loginStates[scope];loadLoginState(scope,true);}
     await renderJD(true);
   } finally {
     checking = false;

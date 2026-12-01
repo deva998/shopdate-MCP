@@ -23,6 +23,10 @@ async def check():
                 tools=await session.list_tools()
                 names=[x.name for x in tools.tools]
                 assert {'doctor','commands','run','guide','workflow','workflow_catalog'}<=set(names)
+                shengyijing={'shengyijing_item_metrics','shengyijing_article_sales'}
+                assert shengyijing.intersection(names)==(shengyijing if route=='symc' else set())
+                assert all(tool.annotations and tool.annotations.read_only_hint for tool in tools.tools
+                           if tool.name in shengyijing)
                 platforms=['jd'] if route=='jd' else ['sycm','alimama']
                 for platform in platforms:
                     result=await session.call_tool('commands',{'platform':platform})

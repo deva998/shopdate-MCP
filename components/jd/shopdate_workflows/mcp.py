@@ -15,6 +15,33 @@ def install(platform):
     def build():
         server=original()
 
+        if platform == 'symc':
+            @server.tool(description='生意经单款宝贝指标分析。按商品 ID 只读查询销售、退款退货和老客指标。store 填生意经右上角「切换」前的完整店铺显示名。默认今天，历史日期用 YYYY-MM-DD，可填起止日期。',
+                         annotations=ToolAnnotations(read_only_hint=True,destructive_hint=False,open_world_hint=True))
+            async def shengyijing_item_metrics(item_id: str, store: str, start_date: str = '', end_date: str = '') -> str:
+                import asyncio
+                import json
+                from tb.core.bridge import BridgeError
+                from .shengyijing import read_item
+                try:
+                    result = await asyncio.to_thread(read_item, item_id, store, start_date, end_date)
+                except (ValueError, BridgeError) as error:
+                    raise ToolError(str(error)) from error
+                return json.dumps(result, ensure_ascii=False)
+
+            @server.tool(description='生意经导出全店 SKU 销量（按商家编码），保存原始 CSV，并按 SKU 编码前 10 位汇总 ARTICLE。report_date 默认为北京时间今天，可传 YYYY-MM-DD 查询历史单日。默认按销售额返回前 10 名；用 article 查询指定 ARTICLE。store 填生意经右上角「切换」前的完整店铺显示名。',
+                         annotations=ToolAnnotations(read_only_hint=True,destructive_hint=False,open_world_hint=True))
+            async def shengyijing_article_sales(store: str, article: str = '', limit: int = 10, report_date: str = '') -> str:
+                import asyncio
+                import json
+                from tb.core.bridge import BridgeError
+                from .shengyijing_articles import read_article_sales
+                try:
+                    result = await asyncio.to_thread(read_article_sales, store, article, limit, report_date)
+                except (ValueError, BridgeError, OSError) as error:
+                    raise ToolError(str(error)) from error
+                return json.dumps(result, ensure_ascii=False, default=str)
+
         @server.tool(description='本平台方案B模块目录：实施方式、验收要求、排除范围；不取业务数据，不代表所有数据域完整。',
             annotations=ToolAnnotations(read_only_hint=True,destructive_hint=False,open_world_hint=False))
         async def workflow_catalog()->str:
