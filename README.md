@@ -26,15 +26,15 @@
 
 #### 1. 下载项目
 
-下载[最新正式版 v1.3.1 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.1/shopdate-MCP-v1.3.1.zip)及[SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.1/shopdate-MCP-v1.3.1.zip.sha256)，放在同一目录。Windows 运行下列命令，将 Hash 与校验文件第一列对照；Mac 可直接校验：
+下载[最新正式版 v1.3.2 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.2/shopdate-MCP-v1.3.2.zip)及[SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.2/shopdate-MCP-v1.3.2.zip.sha256)，放在同一目录。Windows 运行下列命令，将 Hash 与校验文件第一列对照；Mac 可直接校验：
 
 ```powershell
-Get-FileHash .\shopdate-MCP-v1.3.1.zip -Algorithm SHA256
-Get-Content .\shopdate-MCP-v1.3.1.zip.sha256
+Get-FileHash .\shopdate-MCP-v1.3.2.zip -Algorithm SHA256
+Get-Content .\shopdate-MCP-v1.3.2.zip.sha256
 ```
 
 ```sh
-shasum -a 256 -c shopdate-MCP-v1.3.1.zip.sha256
+shasum -a 256 -c shopdate-MCP-v1.3.2.zip.sha256
 ```
 
 校验一致后解压。也可直接克隆仓库：
@@ -75,7 +75,7 @@ sh ./install.sh
 
 Windows 和 Mac 均按上述方式加载本包数据桥。不要移动或删除已加载的插件目录。
 
-共用插件位于根目录 `extension/`。仓库源码包含 **0.9.69** 数据桥，使用生意经功能请从仓库源码安装。v1.3.1 ZIP 配套 0.9.68。升级时保留现有加载路径，在原目录更新插件文件后到 Chrome 重新加载，保留账号存档。详见[升级说明](extension/README.md)。
+共用插件位于根目录 `extension/`。v1.3.2 ZIP 配套 **0.9.69** 数据桥，支持生意经。升级时保留现有加载路径，在原目录更新插件文件后到 Chrome 重新加载，保留账号存档。详见[升级说明](extension/README.md)。
 
 遇到平台安全验证或访问限制时，本次任务会停止。请按官方页面提示处理，再手动发起查询。京东工具建议明确指定 `store`。部分常用命令可自动绑定已核验的唯一店铺，多店铺时须显式选择。
 
