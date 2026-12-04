@@ -87,7 +87,9 @@ async function refreshCurrent(scope, v, cookies) {
   if (!me.uid) return null;
   const name = Object.keys(v.accounts[scope]).find((n) => v.accounts[scope][n].uid === me.uid);
   if (!name) return null;
-  Object.assign(v.accounts[scope][name], { cookies, nick: me.nick, savedAt: Date.now() });
+  const account = v.accounts[scope][name];
+  Object.assign(account, { cookies, savedAt: Date.now() });
+  if (scope !== 'jd' || !account.store_key || !account.nick) account.nick = me.nick;
   v.activeAccount[scope] = name;
   return name;
 }

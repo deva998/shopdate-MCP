@@ -1,22 +1,91 @@
-<!doctype html><meta charset="utf-8">
-<style>body{margin:0;padding:16px;width:380px;font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#202124;background:#fff}
-h1{font-size:14px;margin:0 0 6px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#aaa}
-.on{background:#0f9960}.busy{background:#1a73e8}.err{background:#c23030}
-.status-box{font-size:12px;background:#f8f9fa;border:1px solid #eceff1;border-radius:6px;padding:6px 8px;margin-bottom:6px}
-.status-line{display:flex;align-items:center;gap:6px;margin:2px 0}.status-line .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.err-box{margin-top:4px;padding:4px 6px;border-radius:4px;background:#fdecea;color:#c23030;font-size:12px;display:flex;align-items:flex-start;gap:6px}
-.err-box span{flex:1;word-break:break-word}
-.acc{border-top:1px solid #eee;margin-top:8px;padding-top:6px}.acc h2{font-size:13px;margin:0 0 2px}
-.row{display:flex;align-items:center;gap:6px;margin:3px 0}.row .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row small{color:#777}.row small.bad{color:#c23030;flex:none;max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cur{color:#0f9960;font-weight:600}.st{flex:none;width:9px;height:9px;border-radius:50%;background:#ccc}.st.on{background:#0f9960}.bad{color:#c23030}button{font:12px inherit;padding:1px 8px;cursor:pointer}
-input[type=text]{flex:1;min-width:0;font:12px inherit;padding:2px 4px}#msg{color:#c23030;font-size:12px;min-height:1em}</style>
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<style>
+  :root {
+    --ink: #192438;
+    --muted: #526175;
+    --border: #dce4ef;
+    --blue: #1955a8;
+    --green: #08734c;
+    --red: #a92a25;
+  }
+  body {
+    box-sizing: border-box;
+    width: 340px;
+    margin: 0;
+    padding: 14px;
+    background: #f4f7fb;
+    color: var(--ink);
+    font: 13px/1.55 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  h1 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0 0 10px; }
+  h1 small { border-radius: 6px; padding: 1px 6px; background: #e8eef8; color: var(--muted); font-size: 11px; font-weight: 500; }
+  #s { font-size: 12px; color: var(--muted); }
+  .status-box, .acc, #usage { border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+  .status-box { padding: 6px 10px; background: #ecf2fa; }
+  .status-line, .row { display: flex; align-items: center; gap: 7px; margin: 4px 0; }
+  .status-line small { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot, .st { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #a1adbe; }
+  .dot.on, .st.on { background: var(--green); }
+  .dot.busy { background: var(--blue); }
+  .dot.err { background: var(--red); }
+  .err-box { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; padding: 6px; border-radius: 6px; background: #fcebea; color: var(--red); }
+  .err-box span { flex: 1; overflow-wrap: anywhere; }
+  .acc { margin-top: 9px; padding: 9px 10px; }
+  .acc h2 { margin: 0 0 5px; font-size: 12px; font-weight: 650; color: var(--muted); }
+  .row > .row { flex: none; gap: 4px; margin: 0; white-space: nowrap; }
+  .row small { color: var(--muted); }
+  .row .bad { max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--red); }
+  .cur { color: var(--green); font-weight: 650; }
+  button {
+    appearance: none;
+    box-sizing: border-box;
+    flex: none;
+    min-height: 30px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: #fff;
+    color: var(--ink);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 18px;
+  }
+  button:hover { background: #f0f4fa; }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  button:disabled { opacity: .6; cursor: default; }
+  .button-link { border-color: #d1e2fa; background: #eaf2ff; color: var(--blue); font-weight: 600; }
+  .button-link:hover { background: #dfeaff; }
+  .button-delete { border-color: transparent; color: var(--muted); padding-inline: 6px; }
+  .button-delete:hover { background: #fcebea; color: var(--red); }
+  input[type=text] { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 12px; }
+  .shared-actions { padding: 9px 0; }
+  #accounts-check { width: 100%; }
+  #msg { margin-top: 6px; font-size: 12px; color: var(--red); overflow-wrap: anywhere; }
+  #msg:empty { display: none; }
+  #usage { padding: 6px 10px; }
+  #usage summary { color: var(--muted); cursor: pointer; }
+  .usage-body { padding: 8px 0 3px; }
+  .usage-body h3 { margin: 9px 0 2px; font-size: 12px; font-weight: 650; }
+  .usage-body h3:first-child { margin-top: 0; }
+  .usage-body p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+</style>
 <h1>shopdate-cli 数据桥 <small id="version"></small></h1>
 <div id="s"><span class="dot"></span>正在检查…</div>
 <section class="acc"><h2>京东商智账号</h2>
 <div id="jd-stores">正在读取当前店铺…</div>
-<details><summary>使用说明</summary><p>保持目标店铺后台已登录。在 AI 对话中说明平台、店铺、日期和分析需求，即可取数分析。</p><p>“删除”仅移除本机保存的账号，不会退出当前登录；“添加账号”会先保存当前账号，再打开新账号登录页。</p></details></section>
+</section>
 <div id="accounts"></div>
-<button id="accounts-check">重新检查登录状态</button>
+<div class="shared-actions">
+<button id="accounts-check" title="同时检查京东和淘宝／天猫账号的登录状态">重新检查登录状态</button>
 <div id="msg"></div>
-<small>在 AI 对话中指定平台和店铺；不会把两个平台的数据混用。</small>
+</div>
+<details id="usage"><summary>使用说明</summary>
+<div class="usage-body">
+<h3>如何取数</h3><p>保持目标店铺后台已登录，在 AI 对话中说明平台、店铺、日期和分析需求。</p>
+<h3>添加账号</h3><p>先保存当前账号，再打开对应平台的登录页，供你登录另一个账号。</p>
+<h3>删除账号</h3><p>仅删除本机账号存档，不退出网页当前登录。</p>
+<h3>平台选择</h3><p>京东与天猫分别取数，请明确平台和店铺。</p>
+</div></details>
 <script src="login-status.js"></script><script src="popup.js"></script>

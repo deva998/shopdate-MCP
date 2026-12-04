@@ -1,7 +1,6 @@
 // 命令行打招呼时报的名字 -> 平台（显示「正在服务」哪个工具）
 const TOOLS = [
   ["jd-cli", "京东商智", "店铺经营与报表数据"],
-  ["jd-stores-cli", "京东身份", "京东商智店铺核验"],
   ["stores-cli", "店铺身份识别", "京东商智与生意参谋"],
   ["sycm-cli", "生意参谋", "店铺经营数据"],
   ["alimama-cli", "万相台", "广告报表、在投计划（只读）"],
@@ -29,14 +28,6 @@ function renderBridgeStatus() {
         jobs: st.jd?.jobs || 0,
         err: st.jd?.taskError || "",
         detail: st.jd?.running ? "取数中…" : st.jd?.connected ? "已连接本机服务" : "待命",
-      },
-      {
-        label: "京东身份",
-        busy: !!st.jdIdentity?.running,
-        connected: !!st.jdIdentity?.connected,
-        jobs: st.jdIdentity?.jobs || 0,
-        err: st.jdIdentity?.taskError || "",
-        detail: st.jdIdentity?.running ? "核验中…" : st.jdIdentity?.connected ? "已连接本机服务" : "待命",
       },
       {
         label: "阿里通道",
@@ -78,7 +69,6 @@ renderBridgeStatus();
 
 // ---- 账号切换 ----
 const ACCOUNT_SCOPES = ['taobao'];
-const LOGIN_URL = { taobao: "https://login.taobao.com/" };
 const accMsg = (text) => { document.getElementById("msg").textContent = text || ""; };
 const askBg = (msg) => new Promise((ok) => {
   const timer=setTimeout(()=>ok({error:'后台响应超时，请重新加载扩展后再试。'}),msg.op==='check' ? 60000 : 8000);
@@ -90,9 +80,19 @@ const askBg = (msg) => new Promise((ok) => {
 });
 
 const JD_PAGE='https://jdsz.jd.com/szweb/view/tradeAnalysis/tradeSummary.html';
+const SYCM_PAGE='https://sycm.taobao.com/portal/home.htm';
 async function openJD(tabId){
   if(tabId){try{await chrome.tabs.update(tabId,{active:true});return;}catch(_){} }
   await chrome.tabs.create({url:JD_PAGE});
+}
+
+async function openSYCM() {
+  const tabs = await chrome.tabs.query({url:SYCM_PAGE+'*', currentWindow:true});
+  const tab = tabs.find(candidate => !candidate.discarded);
+  if (tab?.id != null) {
+    try { await chrome.tabs.update(tab.id, {active:true}); return; } catch (_) {}
+  }
+  await chrome.tabs.create({url:SYCM_PAGE});
 }
 let jdRequest=0;
 function askJD(op,extra={}){
@@ -115,8 +115,8 @@ async function renderJD(force=false){
     for(const account of accounts){
       const row=document.createElement('div');row.className='row';
       const state=status?.uid?accountState(status,account.uid):{state:status?.state || 'checking',label:status?.state==='offline'?'未登录':status?.state==='unknown'?'待确认':'核验中',detail:status?.detail};
-      const current=status?.uid?status.uid===account.uid:account.active;
-      const name=document.createElement('span');name.className=current?'n cur':'n';name.textContent=account.name;name.title=account.store_key || account.nick || '';
+      const displayName=account.store_key && account.name===account.uid && account.nick ? account.nick : account.name;
+      const name=document.createElement('span');name.className=state.state==='online'?'n cur':'n';name.textContent=displayName;name.title=displayName;
       row.append(name);
       if(status?.uid && status.uid!==account.uid && account.uid)row.append(button('切换',async()=>{
         const result=await askJD('use',{name:account.name});
@@ -130,6 +130,7 @@ async function renderJD(force=false){
         accMsg('已删除本机账号存档，当前登录不受影响。');await renderJD();
       });
       remove.disabled=!account.uid;
+      remove.className='button-delete';
       row.append(remove,statusDot(state));
       box.append(row);
     }
@@ -139,12 +140,13 @@ async function renderJD(force=false){
       add.disabled=true;accMsg('正在保存当前账号…');
       try{const result=await askJD('fresh');if(result.error){accMsg(result.error);return;}
         await chrome.tabs.create({url:result.ok.loginUrl});window.close();
-      }finally{add.disabled=false;}
+      }catch(error){accMsg(String(error));}finally{add.disabled=false;}
     });
     const openBtn=button('打开商智',async()=>{
       const active=accounts.find(a=>a.active && a.tab_id);
       await openJD(active?.tab_id);window.close();
     });
+    openBtn.className='button-link';
     addRow.append(add,openBtn);box.append(addRow);
   }
   draw(cached,{state:'checking',detail:'正在核验当前账号，账号名称与状态分开显示'});
@@ -153,7 +155,7 @@ async function renderJD(force=false){
   if(result?.ok){
     const accounts=result.ok.accounts || [];
     draw(accounts,result.ok.status);
-    await chrome.storage.local.set({jdPopupAccounts:accounts.map(({name,uid,active,store_key,tab_id})=>({name,uid,active,store_key,tab_id}))});
+    await chrome.storage.local.set({jdPopupAccounts:accounts.map(({name,nick,uid,active,store_key,tab_id})=>({name,nick,uid,active,store_key,tab_id}))});
   }else draw(cached,{state:'unknown',detail:result?.error || '暂时无法确认账号状态'});
 }
 
@@ -192,6 +194,7 @@ async function renderAccounts() {
   const box = document.getElementById("accounts");
   box.textContent = "";
   if (!res || res.error) { accMsg(res ? res.error : "后台没有响应"); return; }
+  // 弹窗仅展示淘宝/天猫；其他平台的底层账号存档保持不变。
   for (const scope of ACCOUNT_SCOPES) {
     const cur = res.ok.current[scope];
     if (!cur) continue;
@@ -239,30 +242,43 @@ async function renderAccounts() {
         accMsg(r && r.error ? r.error : `已换成「${a.name}」，刷新后台页面后生效。`);
         delete loginStates[scope];renderAccounts();
       }));
-      row.append(button("删除", async () => {
+      const remove=button("删除", async () => {
         if (!confirm(`删除存下的「${a.name}」？浏览器里现在的登录不受影响。`)) return;
         const r = await askBg({ op: "remove", scope, name: a.name });
         accMsg(r && r.error ? r.error : "");
         renderAccounts();
-      }));
+      });
+      remove.className='button-delete';
+      row.append(remove);
       row.append(statusDot(state));
       sec.append(row);
     }
-    if (cur.loggedIn) {
-      // 加新账号不要点网页上的「退出」：那会让存下的这个账号失效。这里只把它从浏览器里收起来，再去登录新的
+    {
+      // 与京东一致：先保存当前账号，再打开对应平台登录页。
       const row = document.createElement("div");
       row.className = "row";
-      row.append(button("登录新账号", async () => {
-        const r = await askBg({ op: "fresh", scope });
-        if (r && r.error) { accMsg(r.error); return; }
-        chrome.tabs.create({ url: r.ok.loginUrl });
-        window.close();
-      }));
-      sec.append(row);
-    } else {
-      const row = document.createElement("div");
-      row.className = "row";
-      row.append(button("去登录", () => { chrome.tabs.create({ url: LOGIN_URL[scope] }); window.close(); }));
+      const add=button(cur.loggedIn ? "添加账号" : "去登录", async () => {
+        add.disabled=true;
+        try {
+          if (!cur.loggedIn) {
+            await chrome.tabs.create({url:'https://login.taobao.com/'});
+            window.close();
+            return;
+          }
+          accMsg('正在保存当前账号…');
+          const r = await askBg({ op: "fresh", scope });
+          if (r && r.error) { accMsg(r.error); return; }
+          await chrome.tabs.create({ url: r.ok.loginUrl });
+          window.close();
+        } catch(error) { accMsg(String(error)); }
+        finally { add.disabled=false; }
+      });
+      const open=button("打开生参", async () => {
+        try { await openSYCM(); window.close(); }
+        catch(error) { accMsg(String(error)); }
+      });
+      open.className='button-link';
+      row.append(add,open);
       sec.append(row);
     }
     if (cur.loggedIn && !saved) {

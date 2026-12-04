@@ -28,6 +28,10 @@ test('Shengyijing permits only the registered overview, item and merchant code e
 });
 
 test('popup renders and refreshes only the supported Alibaba account scope', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../extension/popup.html'), 'utf8');
+  assert.match(html, /<details id="usage">/);
+  assert.ok(html.indexOf('id="accounts"') < html.indexOf('id="accounts-check"'));
+  assert.ok(html.indexOf('id="accounts-check"') < html.indexOf('id="usage"'));
   const popup = fs.readFileSync(path.join(__dirname, '../extension/popup.js'), 'utf8');
   const scopeSetup = popup.slice(popup.indexOf('// ---- 账号切换 ----'), popup.indexOf('const accMsg'));
   const render = popup.slice(popup.indexOf('async function renderAccounts()'), popup.indexOf("document.getElementById('accounts-check').addEventListener"));
@@ -46,11 +50,17 @@ test('popup renders and refreshes only the supported Alibaba account scope', asy
     checking: false, renderBridgeStatus() {}, renderJD: async () => {},
     accMsg: message => assert.fail(message),
     loadLoginState: (scope, force) => requested.push({scope, force}),
-    accountState: state => state || {state: 'offline'}, statusDot: node, button: node,
+    accountState: state => state || {state: 'offline'}, statusDot: node,
+    button: text => ({text}),
   });
   vm.runInContext(scopeSetup + render, context);
   await context.renderAccounts();
   assert.deepEqual(accounts.children.map(section => section.children[0].text), ['淘宝/天猫账号']);
+  assert.equal(accounts.children[0].children.at(-1).children[0].text, '去登录');
+  assert.equal(accounts.children[0].children.at(-1).children[1].text, '打开生参');
+  shops.taobao = {label: '淘宝/天猫', loggedIn: true, uid: '123', nick: '测试店铺'};
+  await context.renderAccounts();
+  assert.equal(accounts.children[0].children.at(-2).children[0].text, '添加账号');
   await context.checkAccounts();
   assert.ok(requested.some(entry => entry.scope === 'taobao' && entry.force));
   assert.ok(requested.every(entry => entry.scope === 'taobao'));
