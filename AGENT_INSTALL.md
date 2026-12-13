@@ -6,7 +6,7 @@
 
 ## 1. 发送安装指令
 
-> 请从 https://github.com/deva998/shopdate-MCP/releases/latest 下载最新正式版 ZIP，校验同名 SHA256 文件后解压，按 AGENT_INSTALL.md 安装并接入当前客户端，保留其他 MCP 配置；检查两个服务能否启动和调用，提示我完成插件加载、后台登录及客户端授权，最后说明是否安装成功，有问题时给出具体错误。
+> 请从 https://github.com/deva998/shopdate-MCP/releases/latest 下载最新正式版 ZIP，校验同名 SHA256 文件后解压，按 AGENT_INSTALL.md 安装 MCP 与内置 shopdate-analysis Skill 并接入当前客户端，保留其他 MCP 配置；检查两个服务能否启动和调用，提示我完成插件加载、后台登录及客户端授权，最后说明是否安装成功，有问题时给出具体错误。
 
 如果已经打开本项目目录，直接使用该目录，不重复克隆。没有本地执行权限时，按[首页手动安装](README.md#方式二手动安装)操作。
 
@@ -39,6 +39,7 @@ Agent 应确认两个服务都能返回 commands 帮助，再通过对应 MCP �
 
 4. 用虚拟环境Python执行 `-B scripts/check_mcp.py`，确认本地协议通过。随后在当前Agent实际调用shopdate-jd的commands（platform=jd），以及shopdate-symc的commands（platform=sycm、alimama）。没有实际工具结果时不能只凭退出码或Connected判成功。
 5. 用户加载CHROME_EXTENSION目录的插件、完成后台登录和客户端授权后，仅通过对应MCP的doctor检查连接。仅针对用户准备使用的平台核对，不强求登录所有平台。仍有缺口时列出具体失败步骤。
+6. 将解压目录中的 `skills/shopdate-analysis` 复制到当前客户端对应的全局 skills 目录（如 `~/.agents/skills/shopdate-analysis`、`~/.claude/skills/shopdate-analysis` 或客户端文档指定的 skills 路径），保留其他已有 Skill，不覆盖无关目录；若用户偏好命令行方式，也可提示使用 `npx skills add deva998/shopdate-MCP -g`。
 
 所有取数均通过对应shopdate MCP，不使用Computer Use或其他补取通道；接口没有实现则明确列缺口。TRAE路径含空格时使用安装器生成的专用配置，保留args数组。Mac实机、部分客户端真实对话调用仍未完成全面验收。
 

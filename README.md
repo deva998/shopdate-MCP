@@ -18,7 +18,7 @@
 
 将下面这段话发送给具有本地终端权限的 Agent：
 
-> 请从 https://github.com/deva998/shopdate-MCP/releases/latest 下载最新正式版 ZIP，校验同名 SHA256 文件后解压，按 AGENT_INSTALL.md 安装并接入当前客户端，保留其他 MCP 配置；检查两个服务能否启动和调用，提示我完成插件加载、后台登录及客户端授权，最后说明是否安装成功，有问题时给出具体错误。
+> 请从 https://github.com/deva998/shopdate-MCP/releases/latest 下载最新正式版 ZIP，校验同名 SHA256 文件后解压，按 AGENT_INSTALL.md 安装 MCP 与内置 shopdate-analysis Skill 并接入当前客户端，保留其他 MCP 配置；检查两个服务能否启动和调用，提示我完成插件加载、后台登录及客户端授权，最后说明是否安装成功，有问题时给出具体错误。
 
 按照 Agent 提示完成 Chrome 插件加载、后台登录和 MCP 信任授权即可。如果 Agent 无法执行本地安装，改用下面的手动方式。[Agent 安装说明](AGENT_INSTALL.md)
 
@@ -26,15 +26,15 @@
 
 #### 1. 下载项目
 
-下载[最新正式版 v1.3.3 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.3/shopdate-MCP-v1.3.3.zip)及[SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.3/shopdate-MCP-v1.3.3.zip.sha256)，放在同一目录。Windows 运行下列命令，将 Hash 与校验文件第一列对照；Mac 可直接校验：
+下载[最新正式版 v1.3.4 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.4/shopdate-MCP-v1.3.4.zip)及[SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.4/shopdate-MCP-v1.3.4.zip.sha256)，放在同一目录。Windows 运行下列命令，将 Hash 与校验文件第一列对照；Mac 可直接校验：
 
 ```powershell
-Get-FileHash .\shopdate-MCP-v1.3.3.zip -Algorithm SHA256
-Get-Content .\shopdate-MCP-v1.3.3.zip.sha256
+Get-FileHash .\shopdate-MCP-v1.3.4.zip -Algorithm SHA256
+Get-Content .\shopdate-MCP-v1.3.4.zip.sha256
 ```
 
 ```sh
-shasum -a 256 -c shopdate-MCP-v1.3.3.zip.sha256
+shasum -a 256 -c shopdate-MCP-v1.3.4.zip.sha256
 ```
 
 校验一致后解压。也可直接克隆仓库：
@@ -75,7 +75,7 @@ sh ./install.sh
 
 Windows 和 Mac 均按上述方式加载本包数据桥。不要移动或删除已加载的插件目录。
 
-共用插件位于根目录 `extension/`。v1.3.3 ZIP 配套 **0.9.70** 数据桥，支持生意经。升级时保留现有加载路径，在原目录更新插件文件后到 Chrome 重新加载，保留账号存档。详见[升级说明](extension/README.md)。
+共用插件位于根目录 `extension/`。v1.3.4 ZIP 仍配套 **0.9.70** 数据桥，支持生意经（v1.3.3 旧用户无需重新加载插件）。升级时保留现有加载路径，在原目录更新插件文件后到 Chrome 重新加载，保留账号存档。详见[升级说明](extension/README.md)。
 
 遇到平台安全验证或访问限制时，本次任务会停止。请按官方页面提示处理，再手动发起查询。京东工具建议明确指定 `store`。部分常用命令可自动绑定已核验的唯一店铺，多店铺时须显式选择。
 
