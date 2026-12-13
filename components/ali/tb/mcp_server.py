@@ -34,7 +34,7 @@ DENY = {"mcp": "不能在 MCP 里再起 MCP。"}
 
 INSTRUCTIONS = ("店铺数据（只读）：借用户浏览器里已登录的后台读取店铺数据，不能修改店铺。"
                 "先用 doctor 检查环境；不确定有哪些数据，用 commands 看命令目录；用 run 运行命令；"
-                "做整份报告（日检、周复盘、单品诊断、测款、退货等）前，先用 guide 看分析方法。")
+                "凡涉及店铺经营分析、日检、复盘、诊断、对比或排查（含口语化询问生意或销售情况），优先加载并遵循 shopdate-analysis Skill；仅在未安装该 Skill 或需核对底层口径时再调用 guide，纯单项查数直接用 run。")
 
 
 INSTRUCTIONS += '任何时候取数不使用 Computer Use，只调用对应 shopdate MCP；现有 MCP 无法提供的明确列为缺口，不用其他浏览器或直接请求接口补取。'
