@@ -60,7 +60,15 @@ async function runJDNativeJob(job,options={}) {
     if(job.report_key==='products-sku' || job.report_key==='products-spu'){
       const observed=await execute(tab.id,jdNativeObserver,[{...input,op:'read'}]);
       if(observed.error)throw new Error(observed.error);
-      if(!observed.result && !observed.diagnostics?.matched)await step('product-submit');
+      if(!observed.result && !observed.diagnostics?.matched){
+        await step('product-submit');
+        await delay(1000);
+        const submitted=await execute(tab.id,jdNativeObserver,[{...input,op:'read'}]);
+        if(submitted.error)throw new Error(submitted.error);
+        if(!submitted.result && !submitted.diagnostics?.matched){
+          await refreshJDProductTable(step, ()=>delay(800));
+        }
+      }
     }
     if(job.report_key==='traffic-level2'){
       await settle();await step('sources');await settle();

@@ -286,3 +286,18 @@ test('native product requests accept reordered or additional metrics only when a
   assert.equal(matched.diagnostics.matched,1);
   context.jdNativeObserver({...job,op:'clear'});
 });
+
+test('JD read-only product filter fallback restores original scope when waiting fails', async () => {
+  const {refreshJDProductTable} = require('../extension/jd-query.js');
+  const actions = [];
+  const step = async name => {
+    actions.push(name);
+    return {clicked:true};
+  };
+  await assert.rejects(refreshJDProductTable(step, async () => {throw new Error('wait failed');}), /wait failed/);
+  assert.deepEqual(actions, ['product-filter-on','product-filter-off','inspect']);
+  actions.length=0;
+  const unavailable = async name => {actions.push(name);return {clicked:false};};
+  await refreshJDProductTable(unavailable, async () => {throw new Error('unexpected wait');});
+  assert.deepEqual(actions,['product-filter-on']);
+});

@@ -13,12 +13,12 @@ function nativeQueryAction({key,expected,step,store}) {
   function click(selector){const node=one(selector);node.click();return {clicked:true};}
   const dateSelector=value=>'[data-component-name="ComboDatePicker"][data-event-content="当前时间_'+value+'"]';
   const selected=node=>node.classList.contains('jmt-combo-date-picker-list-tag-select');
-  function inspectScope(){
+  function inspectScope({allowAttention=false}={}){
     const channelRows=select('.jmt--form-item-main').filter(row=>row.querySelector('label')?.textContent.trim()==='渠道');
     const channel=channelRows.length===1?channelRows[0].querySelector('.jmt-selector')?.getAttribute('value'):null;
     if(channel!==expected.channel)throw new Error('渠道未确认或不匹配，停止自动查询：'+channel);
     if(select('input[type="text"],input:not([type]),textarea').some(e=>e.value?.trim()))throw new Error('存在商品ID、SPU或关键词筛选，请先清空后重试');
-    if(select('input[type="checkbox"]').some(e=>e.checked && e.closest('label')?.textContent.includes('仅看关注')))throw new Error('仅看关注商品已开启');
+    if(!allowAttention && select('input[type="checkbox"]').some(e=>e.checked && e.closest('label')?.textContent.includes('仅看关注')))throw new Error('仅看关注商品已开启');
     return {channel};
   }
   if(step==='inspect')return inspectScope();
@@ -56,11 +56,26 @@ function nativeQueryAction({key,expected,step,store}) {
     return {ready:current===expected.startDate && previous===expected.compareStartDate,current,previous};
   }
   if(step==='date-ready')return dateState();
-  if(step==='product-submit'){
+  function inspectProductScope(allowAttention){
     if(key!=='products-sku' && key!=='products-spu')throw new Error('仅商品明细支持查询提交');
-    inspectScope();
+    inspectScope({allowAttention});
     if(!dimensionState().ready)throw new Error('查询前商品维度未核验');
     if(!dateState().ready)throw new Error('查询前商品日期未核验');
+  }
+  if(step==='product-filter-on' || step==='product-filter-off'){
+    const restoring=step==='product-filter-off';
+    inspectProductScope(restoring);
+    const options=select('input[type="checkbox"]').filter(node=>node.closest('label')?.textContent.trim()==='仅看关注商品');
+    if(!options.length && !restoring)return {clicked:false};
+    if(options.length!==1)throw new Error('无法确认商品关注筛选控件');
+    const checkbox=options[0];
+    if(checkbox.checked===!restoring)return {clicked:false};
+    if(checkbox.disabled)throw new Error('商品关注筛选控件不可用');
+    checkbox.click();
+    return {clicked:true};
+  }
+  if(step==='product-submit'){
+    inspectProductScope(false);
     const buttons=select('button,[role="button"]').filter(node=>(node.innerText || node.textContent || '').trim()==='查询');
     if(!buttons.length)return {clicked:false};
     if(buttons.length!==1)throw new Error('商品查询按钮不唯一');
@@ -105,4 +120,14 @@ async function waitForJDReportDate(step, pause, target) {
   }
   throw new Error('网页日期未切换成功：当前'+(displayed?.current || '未知')+'，对比'+(displayed?.previous || '未知')+'；要求'+target+'，未等待旧日期响应');
 }
-if(typeof module!=='undefined')module.exports={nativeQueryAction,waitForJDDimension};
+async function refreshJDProductTable(step, pause) {
+  const temporaryFilter=await step('product-filter-on');
+  if(!temporaryFilter.clicked)return;
+  try { await pause(); }
+  finally {
+    await step('product-filter-off');
+    // Recheck the full query scope and require the unfiltered view before accepting results.
+    await step('inspect');
+  }
+}
+if(typeof module!=='undefined')module.exports={nativeQueryAction,waitForJDDimension,refreshJDProductTable};
