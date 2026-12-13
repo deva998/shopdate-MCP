@@ -50,8 +50,8 @@ async function runJDNativeJob(job,options={}) {
   let installed=false,handedOff=false;
   try{
     await execute(tab.id,jdNativeObserver,[{...input,op:'install'}]);installed=true;
-    await step('inspect');await step('dimension');await settle();
-    if(!(await step('dimension-ready')).ready)throw new Error('商品维度未切换成功');
+    await step('inspect');
+    await waitForJDDimension(step, settle, job.report_key);
     await step('alternate');await settle();
     if(job.is_yesterday)await step('yesterday');
     else {await step('calendar');await settle();await step('date-cell');}
@@ -85,7 +85,7 @@ async function runJDNativeJob(job,options={}) {
 }
 
 let jdLoopRunning=false;
-const jdState={connected:false,running:false,jobs:0,lastJobAt:0,lastError:'',taskError:'',lastJob:null};
+const jdState={connected:false,running:false,jobs:0,lastJobAt:0,lastError:'',taskError:'',lastFailure:null,lastJob:null};
 async function jdBackgroundLoop(){
   if(jdLoopRunning)return;
   jdLoopRunning=true;
@@ -107,14 +107,19 @@ async function jdBackgroundLoop(){
       if(response.status===204)continue;
       if(!response.ok)throw new Error('京东任务领取失败：'+response.status);
       const job=await response.json();
-      jdState.running=true;jdState.lastJob=job.id;jdState.lastJobAt=Date.now();jdState.jobs+=1;jdState.lastError='';jdState.taskError='';
+      jdState.running=true;jdState.lastJob=job.id;jdState.lastJobAt=Date.now();jdState.jobs+=1;jdState.lastError='';jdState.taskError='';jdState.lastFailure=null;
       notifyBadge();
       let out;
       try{out=await (['api-probe','registered-api'].includes(job.operation)?runJDApiProbeJob(job):job.operation==='official-export'?runJDExportJob(job):runJDNativeJob(job));}
-      catch(error){out={error:String(error.message || error)};jdState.lastError=out.error;jdState.taskError=out.error;}
+      catch(error){
+        out={error:String(error.message || error)};
+        jdState.lastError=out.error;
+        jdState.taskError=out.error;
+        jdState.lastFailure={at:Date.now(),report:job.report_key,id:job.id};
+      }
       const delivered=await fetch(base+'/result',{method:'POST',headers:{...headers,'Content-Type':'text/plain'},body:JSON.stringify({id:job.id,...out}),signal:AbortSignal.timeout(5000)});
       jdState.running=false;
-      if(!delivered.ok){jdState.taskError='京东结果回传失败：'+delivered.status;notifyBadge();throw new Error(jdState.taskError);}
+      if(!delivered.ok){jdState.taskError='京东结果回传失败：'+delivered.status;jdState.lastFailure={at:Date.now(),report:job.report_key,id:job.id};notifyBadge();throw new Error(jdState.taskError);}
       notifyBadge();
       }catch(error){
         connected=false;jdState.connected=false;jdState.running=false;jdState.lastError=String(error.message || error);notifyBadge();

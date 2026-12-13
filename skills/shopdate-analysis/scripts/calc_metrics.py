@@ -3,31 +3,63 @@
 
 支持子命令：
   lmdi          通用 GMV 三因子 LMDI 精确对数分解 + 客单二次拆解 + 加购率
-  sycm-home     一键解析天猫 shopdate-symc 的 home-table JSON（8天趋势），0.1 秒出前日环比 + 同星期 LMDI + 近7日中位数 + 推广/退款扫雷
-  channel-diff  兼容京东(中文)与天猫(英文)流量来源 JSON，按引入成交绝对偏差排序并计算贡献占比
+  sycm-home     一键解析天猫 shopdate-symc 的 home-table JSON（8天趋势），计算前日环比、同星期 LMDI 和近7日中位数
+  channel-diff  兼容京东(中文)与天猫(英文)流量来源 JSON，按可比引入成交差额排序
   category-diff 品类/商品明细 JSON，按成交额绝对偏差排序并计算贡献占比
 """
 import argparse
 import json
 import math
 import statistics
+from datetime import date, timedelta
 from pathlib import Path
 
 
-def _num(v) -> float:
-    if v is None:
-        return 0.0
-    if isinstance(v, (int, float)):
-        return float(v)
-    if isinstance(v, dict):
-        for k in ("value", "val", "cur", "current"):
-            if k in v and v[k] is not None:
-                return _num(v[k])
-        return 0.0
+def _scalar(value):
+    if isinstance(value, dict):
+        return _scalar(_pick(value, "value", "val", "cur", "current"))
+    return value
+
+
+def _num(value):
+    value = _scalar(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
     try:
-        return float(str(v).replace(",", "").replace("%", "").strip())
-    except Exception:
-        return 0.0
+        number = float(value.replace(",", "").strip() if isinstance(value, str) else value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _percent(value, *, unit="fraction", bounded=False):
+    value = _scalar(value)
+    if isinstance(value, str) and value.strip().endswith("%"):
+        unit = "percent"
+        value = value.strip()[:-1]
+    number = _num(value)
+    if number is None or unit not in ("fraction", "percent"):
+        return None
+    if bounded and number > (1 if unit == "fraction" else 100):
+        return None
+    return round(number * (100 if unit == "fraction" else 1), 2)
+
+
+def _round(value, digits=2):
+    return round(value, digits) if value is not None else None
+
+
+def _ratio(numerator, denominator):
+    return numerator / denominator if numerator is not None and denominator is not None and denominator > 0 else None
+
+
+def _delta(current, baseline):
+    return current - baseline if current is not None and baseline is not None else None
+
+
+def _change(current, baseline, digits=2):
+    ratio = _ratio(current, baseline)
+    return round((ratio - 1) * 100, digits) if ratio is not None else None
 
 
 def _pick(d: dict, *keys):
@@ -39,30 +71,21 @@ def _pick(d: dict, *keys):
 
 def lmdi_decompose(g1: float, g0: float, factors: list[tuple[str, float, float]]) -> dict:
     """LMDI (Logarithmic Mean Divisia Index) 加法分解，无残差、无交互项重复计算。"""
-    dg = g1 - g0
-    if g1 <= 0 or g0 <= 0:
-        return {"error": "GMV 必须大于 0 才能执行 LMDI 分解", "delta_gmv": round(dg, 2)}
-    if abs(g1 - g0) < 1e-9:
-        return {
-            "current_gmv": round(g1, 2),
-            "baseline_gmv": round(g0, 2),
-            "delta_gmv": 0.0,
-            "pct_change": 0.0,
-            "contributions": {name: {"amount": 0.0, "share_pct": 0.0} for name, _, _ in factors},
-        }
-    L = dg / math.log(g1 / g0)
+    dg = _delta(g1, g0)
+    if not g1 or not g0 or any(not current or not baseline for _, current, baseline in factors):
+        return {"status": "unavailable", "error": "成交额及全部因子须有同口径正值", "delta_gmv": _round(dg)}
+    # The logarithmic mean tends to GMV when the two amounts are equal.
+    same_gmv = abs(dg) < 1e-9
+    mean = g0 if same_gmv else dg / (math.log1p(dg / g0) if abs(dg) < g0 / 2 else math.log(g1) - math.log(g0))
     contribs = {}
     for name, v1, v0 in factors:
-        if v1 <= 0 or v0 <= 0:
-            contribs[name] = {"amount": None, "share_pct": None, "note": "因子值 <= 0 无法对数分解"}
-            continue
-        amt = L * math.log(v1 / v0)
+        amt = mean * (math.log(v1) - math.log(v0))
         contribs[name] = {
             "current": round(v1, 4),
             "baseline": round(v0, 4),
-            "pct_change": round((v1 / v0 - 1.0) * 100, 2),
+            "pct_change": _change(v1, v0),
             "amount": round(amt, 2),
-            "share_pct": round((amt / dg) * 100, 1),
+            "share_pct": None if same_gmv else round(amt / dg * 100, 1),
         }
     return {
         "current_gmv": round(g1, 2),
@@ -75,27 +98,27 @@ def lmdi_decompose(g1: float, g0: float, factors: list[tuple[str, float, float]]
 
 def _full_lmdi_report(label: str, g1: float, u1: float, b1: float, q1: float | None, c1: float | None,
                       g0: float, u0: float, b0: float, q0: float | None, c0: float | None) -> dict:
-    cr1 = b1 / u1 if u1 > 0 else 0.0
-    cr0 = b0 / u0 if u0 > 0 else 0.0
-    aov1 = g1 / b1 if b1 > 0 else 0.0
-    aov0 = g0 / b0 if b0 > 0 else 0.0
+    g1, u1, b1, q1, c1, g0, u0, b0, q0, c0 = map(_num, (g1, u1, b1, q1, c1, g0, u0, b0, q0, c0))
+    cr1, cr0 = _ratio(b1, u1), _ratio(b0, u0)
+    aov1, aov0 = _ratio(g1, b1), _ratio(g0, b0)
     res = lmdi_decompose(g1, g0, [("访客数(UV)", u1, u0), ("转化率(CR)", cr1, cr0), ("客单价(AOV)", aov1, aov0)])
     res["label"] = label
-    res["cr_change_pp"] = round((cr1 - cr0) * 100, 2)
-    if q1 and q0 and b1 > 0 and b0 > 0:
+    cr_delta = _delta(cr1, cr0)
+    res["cr_change_pp"] = _round(cr_delta * 100 if cr_delta is not None else None)
+    if q1 and q0 and b1 and b0 and g1 and g0:
         upt1, upt0 = q1 / b1, q0 / b0
         asp1, asp0 = g1 / q1, g0 / q0
         res["aov_breakdown"] = {
-            "连带率(件/人)": {"current": round(upt1, 2), "baseline": round(upt0, 2), "pct_change": round((upt1 / upt0 - 1) * 100, 2)},
-            "件单价(元/件)": {"current": round(asp1, 2), "baseline": round(asp0, 2), "pct_change": round((asp1 / asp0 - 1) * 100, 2)},
+            "连带率(件/人)": {"current": round(upt1, 2), "baseline": round(upt0, 2), "pct_change": _change(upt1, upt0)},
+            "件单价(元/件)": {"current": round(asp1, 2), "baseline": round(asp0, 2), "pct_change": _change(asp1, asp0)},
         }
-    if c1 is not None and c0 is not None and u1 > 0 and u0 > 0:
-        r1, r0 = c1 / u1 * 100, c0 / u0 * 100
+    r1, r0 = _percent(_ratio(c1, u1)), _percent(_ratio(c0, u0))
+    if r1 is not None and r0 is not None:
         res["cart_signal"] = {
-            "current_cart_users": int(c1),
-            "baseline_cart_users": int(c0),
-            "current_cart_rate_pct": round(r1, 2),
-            "baseline_cart_rate_pct": round(r0, 2),
+            "current_cart_users": c1,
+            "baseline_cart_users": c0,
+            "current_cart_rate_pct": r1,
+            "baseline_cart_rate_pct": r0,
             "cart_rate_change_pp": round(r1 - r0, 2),
         }
     return res
@@ -109,38 +132,47 @@ def cmd_lmdi(args: argparse.Namespace) -> None:
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
-def _find_dict_list(obj) -> list[dict]:
-    if isinstance(obj, list) and obj and isinstance(obj[0], dict):
-        return obj
-    if isinstance(obj, dict):
+def _find_dict_list(payload) -> list[dict]:
+    if isinstance(payload, list):
+        return [row for row in payload if isinstance(row, dict)]
+    if isinstance(payload, dict):
         for key in ("rows", "records", "items", "data", "list", "preview"):
-            if key in obj:
-                found = _find_dict_list(obj[key])
-                if found:
-                    return found
-        for v in obj.values():
-            if isinstance(v, (dict, list)):
-                found = _find_dict_list(v)
-                if found:
-                    return found
+            value = payload.get(key)
+            if isinstance(value, list):
+                return _find_dict_list(value)
+            if isinstance(value, dict) and key == "data":
+                return _find_dict_list(value)
     return []
 
 
 def _extract_rows_with_report(path_str: str) -> tuple[dict, list[dict]]:
-    p = Path(path_str)
-    data = json.loads(p.read_text(encoding="utf-8"))
-    rows = _find_dict_list(data)
-    if isinstance(data, dict):
-        rp = data.get("report_path")
-        if rp and Path(rp).is_file():
-            try:
-                full = json.loads(Path(rp).read_text(encoding="utf-8"))
-                full_rows = _find_dict_list(full)
-                if len(full_rows) >= len(rows):
-                    rows = full_rows
-            except Exception:
-                pass
-    return (data if isinstance(data, dict) else {}), rows
+    path = Path(path_str)
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        return {}, _find_dict_list(payload)
+
+    data = payload
+    report_path = payload.get("report_path")
+    if isinstance(report_path, str) and report_path:
+        location = path.parent / report_path
+        try:
+            full = json.loads(location.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            data = {**payload, "coverage": "preview", "partial": True}
+        else:
+            identity = ("platform", "store_key", "date", "compare_date")
+            conflict = isinstance(full, dict) and any(
+                key in payload and key in full and payload[key] != full[key] for key in identity
+            )
+            if conflict or not isinstance(full, (dict, list)):
+                data = {**payload, "coverage": "preview", "partial": True}
+            elif isinstance(full, dict):
+                data = {key: payload[key] for key in identity if key in payload} | full
+            else:
+                data = {key: payload[key] for key in identity if key in payload} | {"rows": full}
+    elif "preview" in payload and not any(key in payload for key in ("rows", "records", "items", "data", "list")):
+        data = {**payload, "coverage": "preview", "partial": True}
+    return data, _find_dict_list(data)
 
 
 def cmd_sycm_home(args: argparse.Namespace) -> None:
@@ -149,164 +181,179 @@ def cmd_sycm_home(args: argparse.Namespace) -> None:
     # 优先检测真实天猫 sycm home-table 格式：{"data": {"2026-12-05": {...}, ...}}
     date_map = top.get("data") if isinstance(top, dict) and isinstance(top.get("data"), dict) else None
     if date_map and any(len(str(k)) >= 10 and str(k)[:4].isdigit() and "-" in str(k) for k in date_map.keys()):
-        raw_rows = [{"date": str(k)[:10], **(v if isinstance(v, dict) else {})} for k, v in date_map.items()]
+        raw_rows = [{**(v if isinstance(v, dict) else {}), "date": str(k)[:10]} for k, v in date_map.items()]
 
-    daily = []
-    for r in raw_rows:
-        dt = str(_pick(r, "date", "statDate", "theDate", "day", "dt") or "")[:10]
-        pay = _num(_pick(r, "payAmt", "pay_amt", "gmv"))
-        uv = _num(_pick(r, "uv", "shopUv"))
-        buyers = _num(_pick(r, "payByrCnt", "pay_byr_cnt", "buyers"))
-        qty = _num(_pick(r, "payItmCnt", "pay_itm_cnt", "qty"))
-        cart = _num(_pick(r, "cartByrCnt", "cart_byr_cnt", "addCartByrCnt"))
-        net_pay = _num(_pick(r, "netPaymentAmount", "netPayAmt"))
-        rfd = _num(_pick(r, "rfdSucAmt", "refundAmt"))
-        ad_spend = sum(_num(r.get(k)) for k in ("p4pExpendAmt", "cubeAmt", "feedCharge", "adStrategyAmt", "tkExpendAmt"))
-        if dt and (pay > 0 or uv > 0):
-            daily.append({
-                "date": dt, "payAmt": pay, "netPay": net_pay, "uv": uv, "buyers": buyers,
-                "qty": qty, "cart": cart, "rfdSucAmt": rfd, "adSpend": round(ad_spend, 2),
-                "cr": buyers / uv if uv > 0 else 0.0,
-                "aov": pay / buyers if buyers > 0 else 0.0,
-            })
-    daily.sort(key=lambda x: x["date"])
-    if not daily:
-        print(json.dumps({"error": "未在 JSON 中找到包含 date 与 payAmt/uv 的每日记录"}, ensure_ascii=False, indent=2))
+    daily = {}
+    duplicate_dates = set()
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        value = _pick(row, "date", "statDate", "theDate", "day", "dt")
+        try:
+            day = date.fromisoformat(str(value)[:10])
+        except ValueError:
+            continue
+        if day in daily:
+            duplicate_dates.add(day)
+            continue
+        pay = _num(_pick(row, "payAmt", "pay_amt", "gmv"))
+        uv = _num(_pick(row, "uv", "shopUv"))
+        buyers = _num(_pick(row, "payByrCnt", "pay_byr_cnt", "buyers"))
+        spend = [_num(row.get(k)) for k in ("p4pExpendAmt", "cubeAmt", "feedCharge", "adStrategyAmt", "tkExpendAmt")]
+        daily[day] = {
+            "payAmt": pay, "netPay": _num(_pick(row, "netPaymentAmount", "netPayAmt")),
+            "uv": uv, "buyers": buyers, "qty": _num(_pick(row, "payItmCnt", "pay_itm_cnt", "qty")),
+            "cart": _num(_pick(row, "cartByrCnt", "cart_byr_cnt", "addCartByrCnt")),
+            "rfdSucAmt": _num(_pick(row, "rfdSucAmt", "refundAmt")),
+            "adSpend": sum(spend) if all(value is not None for value in spend) else None,
+            "cr": _ratio(buyers, uv), "aov": _ratio(pay, buyers),
+        }
+
+    target = args.date or max(daily, default=None)
+    if target is None or target not in daily or target in duplicate_dates:
+        print(json.dumps({"status": "unavailable", "error": "目标日期缺失或重复", "target_date": str(target)}, ensure_ascii=False))
         return
 
-    cur = daily[-1]
-    out: dict = {
-        "target_date": cur["date"],
+    cur = daily[target]
+    history = [target - timedelta(days=offset) for offset in range(1, 8)]
+    out = {
+        "target_date": target.isoformat(),
         "days_loaded": len(daily),
+        "missing_baseline_dates": [str(day) for day in history if day not in daily or day in duplicate_dates],
         "target_metrics": {
-            "payAmt": round(cur["payAmt"], 2),
-            "netPay": round(cur["netPay"], 2),
-            "uv": int(cur["uv"]),
-            "buyers": int(cur["buyers"]),
-            "qty": int(cur["qty"]),
-            "cr_pct": round(cur["cr"] * 100, 2),
-            "aov": round(cur["aov"], 2),
-            "cart_users": int(cur["cart"]),
-            "cart_rate_pct": round(cur["cart"] / cur["uv"] * 100, 2) if cur["uv"] > 0 else 0.0,
-            "rfdSucAmt": round(cur["rfdSucAmt"], 2),
-            "adSpend": cur["adSpend"],
-            "ad_spend_to_pay_pct": round(cur["adSpend"] / cur["payAmt"] * 100, 2) if cur["payAmt"] > 0 else 0.0,
+            "payAmt": _round(cur["payAmt"]), "netPay": _round(cur["netPay"]),
+            "uv": cur["uv"], "buyers": cur["buyers"], "qty": cur["qty"],
+            "cr_pct": _percent(cur["cr"]), "aov": _round(cur["aov"]),
+            "cart_users": cur["cart"], "cart_rate_pct": _percent(_ratio(cur["cart"], cur["uv"])),
+            "rfdSucAmt": _round(cur["rfdSucAmt"]), "adSpend": _round(cur["adSpend"]),
+            "ad_spend_to_pay_pct": _percent(_ratio(cur["adSpend"], cur["payAmt"])),
         },
     }
 
-    if len(daily) >= 2:
-        prev = daily[-2]
-        out["vs_prev_day_lmdi"] = _full_lmdi_report(
-            f"{cur['date']} vs {prev['date']}(前日环比)",
-            cur["payAmt"], cur["uv"], cur["buyers"], cur["qty"] or None, cur["cart"],
-            prev["payAmt"], prev["uv"], prev["buyers"], prev["qty"] or None, prev["cart"],
-        )
+    fields = ("payAmt", "uv", "buyers", "qty", "cart")
+    for day, key, label in ((history[0], "vs_prev_day_lmdi", "前日环比"),
+                            (history[-1], "vs_same_weekday_lmdi", "上周同星期")):
+        if day in daily and day not in duplicate_dates:
+            out[key] = _full_lmdi_report(
+                f"{target} vs {day}({label})", *(cur[field] for field in fields),
+                *(daily[day][field] for field in fields),
+            )
 
-    if len(daily) >= 8:
-        w_prev = daily[-8]
-        out["vs_same_weekday_lmdi"] = _full_lmdi_report(
-            f"{cur['date']} vs {w_prev['date']}(上周同星期)",
-            cur["payAmt"], cur["uv"], cur["buyers"], cur["qty"] or None, cur["cart"],
-            w_prev["payAmt"], w_prev["uv"], w_prev["buyers"], w_prev["qty"] or None, w_prev["cart"],
-        )
-
-    hist = daily[:-1][-7:]
-    if hist:
-        med_pay = statistics.median(x["payAmt"] for x in hist)
-        med_uv = statistics.median(x["uv"] for x in hist)
-        med_cr = statistics.median(x["cr"] for x in hist)
-        med_aov = statistics.median(x["aov"] for x in hist)
+    if not out["missing_baseline_dates"]:
+        medians = {}
+        for field in ("payAmt", "uv", "cr", "aov"):
+            values = [daily[day][field] for day in history]
+            medians[field] = statistics.median(values) if all(value is not None for value in values) else None
         out["vs_7d_median"] = {
-            "median_days": len(hist),
-            "payAmt_med": round(med_pay, 2),
-            "payAmt_vs_med_pct": round((cur["payAmt"] / med_pay - 1) * 100, 2) if med_pay > 0 else None,
-            "uv_med": round(med_uv, 1),
-            "uv_vs_med_pct": round((cur["uv"] / med_uv - 1) * 100, 2) if med_uv > 0 else None,
-            "cr_med_pct": round(med_cr * 100, 2),
-            "aov_med": round(med_aov, 2),
+            "median_days": 7, "payAmt_med": _round(medians["payAmt"]),
+            "payAmt_vs_med_pct": _change(cur["payAmt"], medians["payAmt"]),
+            "uv_med": _round(medians["uv"], 1), "uv_vs_med_pct": _change(cur["uv"], medians["uv"]),
+            "cr_med_pct": _percent(medians["cr"]), "aov_med": _round(medians["aov"]),
         }
+    print(json.dumps(out, ensure_ascii=False, indent=2, allow_nan=False))
 
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+def _comparison_coverage(data, rows, delta_key, *, unique_ids=True):
+    comparable = sum(row[delta_key] is not None for row in rows)
+    complete = (
+        not data.get("partial") and data.get("complete") is not False
+        and data.get("complete_for_request") is not False
+        and data.get("coverage") not in ("sample_only", "preview")
+        and (data.get("complete") is True or data.get("complete_for_request") is True)
+    )
+    return {
+        "reported": data.get("coverage"),
+        "source_complete_for_request": complete,
+        "rows": len(rows),
+        "comparable_rows": comparable,
+        "all_rows_comparable": bool(rows) and comparable == len(rows) and unique_ids,
+    }
+
+
+def _sort_diffs(rows, key):
+    rows.sort(key=lambda row: (row[key] is None, row[key] if row[key] is not None else 0))
 
 
 def cmd_channel_diff(args: argparse.Namespace) -> None:
     data, rows = _extract_rows_with_report(args.file)
     parsed = []
-    for r in rows:
-        ms = r.get("metrics") if isinstance(r.get("metrics"), dict) else None
-        if ms is not None:
-            # 京东 shopdate-jd traffic-sources 结构
-            uv_obj = ms.get("引入商详访客数") or {}
-            gmv_obj = ms.get("引入成交金额") or {}
-            cr_obj = ms.get("引入成交转化率") or {}
-            u1, u0 = _num(uv_obj.get("value")), _num(uv_obj.get("previous"))
-            g1, g0 = _num(gmv_obj.get("value")), _num(gmv_obj.get("previous"))
-            c1, c0 = cr_obj.get("value"), cr_obj.get("previous")
-            name = r.get("name") or r.get("source_id") or "未知"
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        metrics = row.get("metrics")
+        if isinstance(metrics, dict):
+            metrics = {key: value for key, value in metrics.items() if isinstance(value, dict)}
+            uv = metrics.get("引入商详访客数", {})
+            gmv = metrics.get("引入成交金额", {})
+            cr = metrics.get("引入成交转化率", {})
+            u1, u0 = _num(uv.get("value")), _num(uv.get("previous"))
+            g1, g0 = _num(gmv.get("value")), _num(gmv.get("previous"))
+            c1 = _percent(cr.get("value"), unit=cr.get("unit", "fraction"), bounded=True)
+            c0 = _percent(cr.get("previous"), unit=cr.get("unit", "fraction"), bounded=True)
+            name = row.get("name") or row.get("source_id")
         else:
-            # 天猫 sycm / 通用扁平结构
-            name = _pick(r, "name", "pageName", "flowName", "srcName", "channel", "source_name") or "未知"
-            u1 = _num(_pick(r, "uv", "shopUv", "uvCur", "curUv"))
-            u0 = _num(_pick(r, "uvPrev", "prevUv", "compareUv"))
-            g1 = _num(_pick(r, "payAmt", "gmv", "payAmtCur", "curPayAmt"))
-            g0 = _num(_pick(r, "payAmtPrev", "prevPayAmt", "comparePayAmt"))
-            c1 = _pick(r, "payRate", "cr", "payRateCur")
-            c0 = _pick(r, "payRatePrev", "prevPayRate")
+            name = _pick(row, "name", "pageName", "flowName", "srcName", "channel", "source_name")
+            u1 = _num(_pick(row, "uv", "shopUv", "uvCur", "curUv"))
+            u0 = _num(_pick(row, "uvPrev", "prevUv", "compareUv"))
+            g1 = _num(_pick(row, "payAmt", "gmv", "payAmtCur", "curPayAmt"))
+            g0 = _num(_pick(row, "payAmtPrev", "prevPayAmt", "comparePayAmt"))
+            c1 = _percent(_pick(row, "payRate", "cr", "payRateCur"), bounded=True)
+            c0 = _percent(_pick(row, "payRatePrev", "prevPayRate"), bounded=True)
 
         parsed.append({
-            "channel": name,
-            "uv_cur": int(u1),
-            "uv_prev": int(u0),
-            "uv_diff": int(u1 - u0),
-            "uv_pct": round((u1 / u0 - 1) * 100, 1) if u0 > 0 else None,
-            "gmv_cur": round(g1, 2),
-            "gmv_prev": round(g0, 2),
-            "gmv_diff": round(g1 - g0, 2),
-            "gmv_pct": round((g1 / g0 - 1) * 100, 1) if g0 > 0 else None,
-            "uv_value": round(g1 / u1, 2) if u1 > 0 else 0.0,
-            "cr_cur_pct": round(_num(c1) * (100 if _num(c1) <= 1 else 1), 2) if c1 is not None else None,
-            "cr_prev_pct": round(_num(c0) * (100 if _num(c0) <= 1 else 1), 2) if c0 is not None else None,
+            "channel": name or "未知", "uv_cur": u1, "uv_prev": u0,
+            "uv_diff": _delta(u1, u0), "uv_pct": _change(u1, u0, 1),
+            "gmv_cur": _round(g1), "gmv_prev": _round(g0),
+            "gmv_diff": _round(_delta(g1, g0)), "gmv_pct": _change(g1, g0, 1),
+            "uv_value": _round(_ratio(g1, u1)), "cr_cur_pct": c1, "cr_prev_pct": c0,
         })
 
-    parsed.sort(key=lambda x: x["gmv_diff"])
-    total_neg = sum(x["gmv_diff"] for x in parsed if x["gmv_diff"] < 0)
-    total_pos = sum(x["gmv_diff"] for x in parsed if x["gmv_diff"] > 0)
-    net_diff = sum(x["gmv_diff"] for x in parsed)
-    top_drag_sum = sum(x["gmv_diff"] for x in parsed[:3] if x["gmv_diff"] < 0)
-
+    _sort_diffs(parsed, "gmv_diff")
+    coverage = _comparison_coverage(data, parsed, "gmv_diff")
+    net = negative = positive = top3_share = None
+    if coverage["source_complete_for_request"] and coverage["all_rows_comparable"] and data.get("additive") is True:
+        deltas = [row["gmv_diff"] for row in parsed]
+        drags = [amount for amount in deltas if amount < 0]
+        net = round(sum(deltas), 2)
+        negative = round(sum(drags), 2)
+        positive = round(sum(amount for amount in deltas if amount > 0), 2)
+        top3_share = round(sum(drags[:3]) / negative * 100, 1) if negative else None
     out = {
-        "date": data.get("date"),
-        "compare_date": data.get("compare_date"),
-        "channel_count": len(parsed),
-        "net_gmv_diff": round(net_diff, 2),
-        "total_negative_diff": round(total_neg, 2),
-        "total_positive_diff": round(total_pos, 2),
-        "top3_drag_share_of_negative_pct": round((top_drag_sum / total_neg) * 100, 1) if total_neg < 0 else 0.0,
+        "date": data.get("date"), "compare_date": data.get("compare_date"),
+        "channel_count": len(parsed), "coverage": coverage, "net_gmv_diff": net,
+        "total_negative_diff": negative, "total_positive_diff": positive,
+        "top3_drag_share_of_negative_pct": top3_share,
         "channels_sorted_by_gmv_diff": parsed,
+        "note": "渠道引入成交可能重叠。只有覆盖完整且来源确认可加总时才计算合计。",
     }
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+    print(json.dumps(out, ensure_ascii=False, indent=2, allow_nan=False))
 
 
 def cmd_category_diff(args: argparse.Namespace) -> None:
-    _, rows = _extract_rows_with_report(args.file)
+    data, rows = _extract_rows_with_report(args.file)
     parsed = []
-    for r in rows:
-        name = _pick(r, "name", "category", "cat_name", "cateName", "itemTitle", "title") or "未知"
-        cur = _num(_pick(r, "current", "value", "gmv", "payAmt"))
-        prev = _num(_pick(r, "previous", "baseline", "payAmtPrev"))
-        diff = cur - prev
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = _pick(row, "name", "category", "cat_name", "cateName", "itemTitle", "title")
+        row_id = _pick(row, "id", "item_id", "itemId", "sku_id", "skuId", "spu_id", "spuId", "category_id", "cateId")
+        cur = _num(_pick(row, "current", "value", "gmv", "payAmt"))
+        prev = _num(_pick(row, "previous", "baseline", "payAmtPrev"))
         parsed.append({
-            "name": name,
-            "current": round(cur, 2),
-            "previous": round(prev, 2),
-            "diff": round(diff, 2),
-            "pct_change": round((cur / prev - 1) * 100, 1) if prev > 0 else None,
+            "id": str(row_id) if row_id is not None else None,
+            "name": name or "未知", "current": _round(cur), "previous": _round(prev),
+            "diff": _round(_delta(cur, prev)), "pct_change": _change(cur, prev, 1),
         })
-    parsed.sort(key=lambda x: x["diff"])
-    net = sum(x["diff"] for x in parsed)
-    for x in parsed:
-        x["share_of_net_pct"] = round((x["diff"] / net) * 100, 1) if abs(net) > 1e-6 else 0.0
-    print(json.dumps({"net_diff": round(net, 2), "categories": parsed[:30]}, ensure_ascii=False, indent=2))
+    _sort_diffs(parsed, "diff")
+    ids = [row["id"] for row in parsed if row["id"] is not None]
+    coverage = _comparison_coverage(data, parsed, "diff", unique_ids=len(ids) == len(set(ids)) == len(parsed))
+    net = None
+    if coverage["source_complete_for_request"] and coverage["all_rows_comparable"] and data.get("additive") is True:
+        net = round(sum(row["diff"] for row in parsed), 2)
+    for row in parsed:
+        row["share_of_net_pct"] = round(row["diff"] / net * 100, 1) if net else None
+    print(json.dumps({"net_diff": net, "coverage": coverage, "categories": parsed[:30]},
+                     ensure_ascii=False, indent=2, allow_nan=False))
 
 
 def main() -> int:
@@ -314,7 +361,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p1 = sub.add_parser("lmdi", help="通用 GMV 三因子 LMDI 精确分解")
-    p1.add_argument("--label", default="目标日 vs 基线日")
+    p1.add_argument("--label", default="目标日对比基线日")
     p1.add_argument("--gmv1", type=float, required=True)
     p1.add_argument("--uv1", type=float, required=True)
     p1.add_argument("--buyers1", type=float, required=True)
@@ -329,6 +376,7 @@ def main() -> int:
 
     p_sycm = sub.add_parser("sycm-home", help="一键解析天猫 sycm home-table 多日 JSON 并输出 LMDI 与中位数对比")
     p_sycm.add_argument("--file", required=True)
+    p_sycm.add_argument("--date", type=date.fromisoformat, help="按目标日计算，默认使用文件内最新日期")
     p_sycm.set_defaults(func=cmd_sycm_home)
 
     p2 = sub.add_parser("channel-diff", help="解析流量来源 JSON（兼容京东/天猫）按绝对偏差排序")

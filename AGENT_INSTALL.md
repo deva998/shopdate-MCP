@@ -16,7 +16,7 @@
 
 ## 3. 检查是否可用
 
-Agent 应确认两个服务都能返回 commands 帮助，再通过对应 MCP 的 doctor 检查需要使用的平台数据桥和后台登录。最终简要说明“成功”或“失败在哪一步、下一步怎么处理”。不查询经营报表，不把本地协议通过写成全部业务取数成功。
+Agent 应确认两个服务都能返回 commands 帮助，再通过对应 MCP 的 doctor 检查需要使用的平台数据桥和后台登录。分别回报 MCP 服务与客户端调用、Chrome 数据桥与所需平台登录、Skill 加载这三项状态。不查询经营报表，不把本地协议通过写成全部业务取数成功。
 
 安装和故障排查见[首页](README.md)，系统及客户端限制见[兼容性说明](docs/VALIDATION.md)。
 
@@ -39,7 +39,7 @@ Agent 应确认两个服务都能返回 commands 帮助，再通过对应 MCP �
 
 4. 用虚拟环境Python执行 `-B scripts/check_mcp.py`，确认本地协议通过。随后在当前Agent实际调用shopdate-jd的commands（platform=jd），以及shopdate-symc的commands（platform=sycm、alimama）。没有实际工具结果时不能只凭退出码或Connected判成功。
 5. 用户加载CHROME_EXTENSION目录的插件、完成后台登录和客户端授权后，仅通过对应MCP的doctor检查连接。仅针对用户准备使用的平台核对，不强求登录所有平台。仍有缺口时列出具体失败步骤。
-6. 将解压目录中的 `skills/shopdate-analysis` 复制到当前客户端对应的全局 skills 目录（如 `~/.agents/skills/shopdate-analysis`、`~/.claude/skills/shopdate-analysis` 或客户端文档指定的 skills 路径），保留其他已有 Skill，不覆盖无关目录；若用户偏好命令行方式，也可提示使用 `npx skills add deva998/shopdate-MCP -g`。
+6. `ANALYSIS_SKILL_SOURCE` 指向包内 Skill 源目录。按客户端支持的项目级或全局路径安装完整目录。同名 Skill 已存在时先比较来源和版本，保留用户本地修改。刷新客户端后，确认 Skill 列表能找到该目录，或让客户端加载该 Skill 拟定一份日检步骤并核对来源路径，无需跑经营报表。记录「已加载」或实际验证缺口。
 
 所有取数均通过对应shopdate MCP，不使用Computer Use或其他补取通道；接口没有实现则明确列缺口。TRAE路径含空格时使用安装器生成的专用配置，保留args数组。Mac实机、部分客户端真实对话调用仍未完成全面验收。
 

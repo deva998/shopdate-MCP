@@ -166,3 +166,22 @@ test('inventory batches and the following query reuse one owned page and recheck
   assert.ok(later.inventory_diagnostics.some(entry => entry.stage === 'idle-page-reused'));
   assert.deepEqual(calls, {create: 1, identity: 6, stock: 3});
 });
+
+test('JD dimension waits for the selected tab without clicking it again', async () => {
+  const {waitForJDDimension} = require('../extension/jd-query.js');
+  const calls = [];
+  let checks = 0;
+  const step = async name => {
+    calls.push(name);
+    return name === 'dimension-ready' ? {ready: ++checks === 3} : {clicked: true, target: 'SKU'};
+  };
+  await waitForJDDimension(step, async () => {}, 'products-sku');
+  assert.deepEqual(calls, ['dimension', 'dimension-ready', 'dimension-ready', 'dimension-ready']);
+});
+
+test('JD dimension timeout records target and last observed tab', async () => {
+  const {waitForJDDimension} = require('../extension/jd-query.js');
+  const step = async name => name === 'dimension-ready'
+    ? {ready: false, selected: 'SPU'} : {clicked: true, target: 'SKU'};
+  await assert.rejects(waitForJDDimension(step, async () => {}, 'products-sku'), /目标 SKU.*当前 SPU/);
+});

@@ -27,6 +27,7 @@ function renderBridgeStatus() {
         connected: !!st.jd?.connected,
         jobs: st.jd?.jobs || 0,
         err: st.jd?.taskError || "",
+        failure: st.jd?.lastFailure,
         detail: st.jd?.running ? "取数中…" : st.jd?.connected ? "已连接本机服务" : "待命",
       },
       {
@@ -42,16 +43,21 @@ function renderBridgeStatus() {
       const line = document.createElement("div");
       line.className = "status-line";
       const dot = document.createElement("span");
-      dot.className = "dot " + (ch.busy ? "busy" : ch.err ? "err" : ch.connected ? "on" : "");
+      dot.className = "dot " + (ch.busy ? "busy" : ch.connected ? "on" : "");
       const text = document.createElement("span");
       text.className = "n";
       text.textContent = `${ch.label}：${ch.detail}`;
       const cnt = document.createElement("small");
-      cnt.textContent = ch.jobs ? `已处理 ${ch.jobs}` : "";
+      cnt.textContent = ch.jobs ? `已领取 ${ch.jobs}` : "";
       line.append(dot, text, cnt);
       box.append(line);
     }
-    const errs = channels.filter((c) => c.err).map((c) => `${c.label}：${c.err}`);
+    const errs = channels.filter((c) => c.err).map((c) => {
+      const context = c.failure
+        ? ' [' + [new Date(c.failure.at).toLocaleString(), c.failure.report, c.failure.id].filter(Boolean).join(' · ') + ']'
+        : '';
+      return c.label + context + '：' + c.err;
+    });
     if (errs.length) {
       const errBox = document.createElement("div");
       errBox.className = "err-box";

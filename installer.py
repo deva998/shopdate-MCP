@@ -158,14 +158,25 @@ def main(argv=None):
             cmd=pip_command(python,ROOT/'requirements.txt',offline=args.offline,
                             wheelhouse=args.wheelhouse,index_url=args.index_url)
             print('Dependency mode: '+('offline (local wheelhouse)' if args.offline else 'online (pip index enabled)'),flush=True)
-            run(cmd,env=pip_environment(args.offline))
+            try:
+                run(cmd, env=pip_environment(args.offline))
+            except subprocess.CalledProcessError:
+                if not args.offline:
+                    flag = '-IndexUrl' if os.name == 'nt' else '--index-url'
+                    print(f'If package index access failed, rerun with {flag} '
+                          'https://pypi.tuna.tsinghua.edu.cn/simple. Preserve TLS verification.',
+                          file=sys.stderr)
+                raise
         # This checks registration only. It never reads store/account/browser data.
         for route in ('jd','symc'):
             run([python,ROOT/'shopdate.py',route,'mcp','--check'])
         folder=export_configs(ROOT,python,sys.platform,args.client)
         print('MCP_CONFIG_EXPORT='+str(folder),flush=True)
         print('CHROME_EXTENSION='+str(ROOT/'extension'),flush=True)
-        print('No Agent settings changed. See README.md for manual merge and Chrome loading.')
+        skill = ROOT / 'skills' / 'shopdate-analysis'
+        if (skill / 'SKILL.md').is_file():
+            print('ANALYSIS_SKILL_SOURCE='+str(skill),flush=True)
+        print('See AGENT_INSTALL.md for client configuration, Chrome loading and Skill activation.')
         return 0
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print('Setup failed: '+str(error),file=sys.stderr)

@@ -673,7 +673,7 @@ chrome.runtime.onMessage.addListener((msg, _s, reply) => {
   }
   if (msg && msg.type === "clear-errors") {
     state.taskError = ""; state.lastError = "";
-    if (typeof jdState !== "undefined") { jdState.taskError = ""; jdState.lastError = ""; }
+    if (typeof jdState !== "undefined") { jdState.taskError = ""; jdState.lastError = ""; jdState.lastFailure = null; }
     if (typeof jdIdentityState !== "undefined") { jdIdentityState.taskError = ""; jdIdentityState.lastError = ""; }
     updateBadge();
     reply({ ok: true });

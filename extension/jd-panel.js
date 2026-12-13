@@ -61,8 +61,8 @@ async function restoreQuery(job,expected){
     });actions.push(name);return result;
   }
   const settle=()=>new Promise(resolve=>setTimeout(resolve,500));
-  await step('inspect');await step('dimension');await settle();
-  if(!(await step('dimension-ready')).ready)throw new Error('商品维度未切换成功');
+  await step('inspect');
+  await waitForJDDimension(step, settle, job.report_key);
   // An alternate period forces a native request even when the target date is already selected.
   await step('alternate');await settle();
   if(job.is_yesterday)await step('yesterday');

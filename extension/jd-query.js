@@ -28,7 +28,13 @@ function nativeQueryAction({key,expected,step,store}) {
     if(node.getAttribute('aria-selected')==='true')return {ready:true};
     node.click();return {clicked:true};
   }
-  if(step==='dimension-ready')return {ready:!key.startsWith('products-') || one('[role="tab"][data-event-content="'+(key==='products-spu'?'SPU':'SKU')+'"]').getAttribute('aria-selected')==='true'};
+  if(step==='dimension-ready'){
+    const tabs=select('[role="tab"][data-event-content="SKU"],[role="tab"][data-event-content="SPU"]');
+    const active=tabs.filter(node=>node.getAttribute('aria-selected')==='true');
+    const target=key==='products-spu'?'SPU':'SKU';
+    const current=active.length===1?active[0].getAttribute('data-event-content'):null;
+    return {ready:current===target && tabs.filter(node=>node.getAttribute('data-event-content')===target).length===1,selected:current};
+  }
   if(step==='alternate'){
     const node=one(dateSelector('近7天'));
     return click(dateSelector(selected(node)?'近30天':'近7天'));
@@ -61,4 +67,17 @@ function nativeQueryAction({key,expected,step,store}) {
   }
   throw new Error('未登记的网页操作：'+step);
 }
-if(typeof module!=='undefined')module.exports={nativeQueryAction};
+async function waitForJDDimension(step, pause, key) {
+  if (key !== 'products-sku' && key !== 'products-spu') return;
+  const target = key === 'products-spu' ? 'SPU' : 'SKU';
+  const dimension = await step('dimension');
+  if (dimension.ready && (await step('dimension-ready')).ready) return;
+  let observed;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await pause();
+    observed = await step('dimension-ready');
+    if (observed.ready) return;
+  }
+  throw new Error('商品维度未切换成功：目标 ' + target + '，当前 ' + (observed?.selected || '无法确认'));
+}
+if(typeof module!=='undefined')module.exports={nativeQueryAction,waitForJDDimension};

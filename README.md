@@ -26,15 +26,15 @@
 
 #### 1. 下载项目
 
-下载[最新正式版 v1.3.4 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.4/shopdate-MCP-v1.3.4.zip)及[SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.4/shopdate-MCP-v1.3.4.zip.sha256)，放在同一目录。Windows 运行下列命令，将 Hash 与校验文件第一列对照；Mac 可直接校验：
+下载[最新正式版 v1.3.5 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.5/shopdate-MCP-v1.3.5.zip)及[SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.5/shopdate-MCP-v1.3.5.zip.sha256)，放在同一目录。Windows 运行下列命令，将 Hash 与校验文件第一列对照；Mac 可直接校验：
 
 ```powershell
-Get-FileHash .\shopdate-MCP-v1.3.4.zip -Algorithm SHA256
-Get-Content .\shopdate-MCP-v1.3.4.zip.sha256
+Get-FileHash .\shopdate-MCP-v1.3.5.zip -Algorithm SHA256
+Get-Content .\shopdate-MCP-v1.3.5.zip.sha256
 ```
 
 ```sh
-shasum -a 256 -c shopdate-MCP-v1.3.4.zip.sha256
+shasum -a 256 -c shopdate-MCP-v1.3.5.zip.sha256
 ```
 
 校验一致后解压。也可直接克隆仓库：
@@ -64,6 +64,7 @@ sh ./install.sh
 
 - `MCP_CONFIG_EXPORT`：AI 客户端配置目录。
 - `CHROME_EXTENSION`：Chrome 插件目录。
+- `ANALYSIS_SKILL_SOURCE`：随包提供的分析 Skill 源目录，按客户端支持的路径安装并验证加载。
 
 若官方源下载缓慢、长时间解析依赖或超时，可在 Windows 命令末尾追加 `-IndexUrl https://pypi.tuna.tsinghua.edu.cn/simple`；macOS 追加 `--index-url https://pypi.tuna.tsinghua.edu.cn/simple`。
 
@@ -75,7 +76,7 @@ sh ./install.sh
 
 Windows 和 Mac 均按上述方式加载本包数据桥。不要移动或删除已加载的插件目录。
 
-共用插件位于根目录 `extension/`。v1.3.4 ZIP 仍配套 **0.9.70** 数据桥，支持生意经（v1.3.3 旧用户无需重新加载插件）。升级时保留现有加载路径，在原目录更新插件文件后到 Chrome 重新加载，保留账号存档。详见[升级说明](extension/README.md)。
+共用插件位于根目录 `extension/`。v1.3.5 ZIP 配套 **0.9.71** 数据桥，支持生意经并修复京东商品维度切换。升级时保留现有加载路径，在原目录更新插件文件后到 Chrome 重新加载，保留账号存档。详见[升级说明](extension/README.md)。
 
 遇到平台安全验证或访问限制时，本次任务会停止。请按官方页面提示处理，再手动发起查询。京东工具建议明确指定 `store`。部分常用命令可自动绑定已核验的唯一店铺，多店铺时须显式选择。
 
@@ -142,7 +143,7 @@ Windows 全新在线安装（HTTPS镜像）及生成配置的MCP调用已复测�
 
 ## 内置分析 Skill（多维经营诊断）
 
-本仓库在 `skills/shopdate-analysis/` 内置了与 `shopdate-jd` / `shopdate-symc` 深度配套的**多维经营诊断 Skill**（含本机零依赖精确计算脚本与标准化商业报告排版规范，数据全程不出本机）。
+本仓库在 `skills/shopdate-analysis/` 内置了与 `shopdate-jd` / `shopdate-symc` 深度配套的**多维经营诊断 Skill**（包含本机计算脚本，支持全店复盘、专项诊断和盘中快报）。
 
 **一键安装 Skill（支持 Antigravity / Claude Code / Cursor / Codex 等）：**
 
@@ -150,7 +151,7 @@ Windows 全新在线安装（HTTPS镜像）及生成配置的MCP调用已复测�
 npx skills add deva998/shopdate-MCP -g
 ```
 
-也可直接将本仓库的 `skills/shopdate-analysis` 复制到客户端对应的全局 skills 目录（如 `~/.agents/skills/` 或 `~/.claude/skills/`）。推荐使用主流主力模型（如 Gemini Pro / Claude Sonnet / GPT-4o / DeepSeek V3 及以上）以保证跨端输出结构稳定。
+也可将 `ANALYSIS_SKILL_SOURCE` 对应目录按客户端说明安装。MCP 启动检查只覆盖服务，Skill 需在客户端另行确认加载。详见 [安装验收](AGENT_INSTALL.md#3-检查是否可用)。
 
 **日常使用无需记任何命令名，直接自然提问即可自动触发：**
 
