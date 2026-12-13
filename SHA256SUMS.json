@@ -4,7 +4,7 @@
   "AGENTS.md": "c37eb470a982e51bfb04461c114347a0cf93139e3d53ee99b6de8ff632a9a210",
   "AGENT_INSTALL.md": "1d2e2012c28a7406a89c82966b698bb7e0e05b1cc00c1fed65130ef827f13525",
   "LICENSE": "4aecae42bad10d27d222447172dbdac99b44d091276ca95282fdd2c7cde8ba2e",
-  "README.md": "7604f0917e67af6d9ca7f94eb6017326b579bbb3f8b24dd6628716fbd2b15fe1",
+  "README.md": "d1197ecbd9800a27c230ed36796f2713810b3f8153b53cd7f279bd0ce0f59566",
   "components/ali/LICENSE": "5de2c0743dcd089b29742e7eba03a116c851976d55d346ca536a8275bad17ed2",
   "components/ali/references/analysis-workflows.md": "d0d0a89e84e963334a3094f31c917766648494fe7d72ae54b229e94838ca4d80",
   "components/ali/references/item-report-guide.md": "21a241ae4c42e5117f3e347b48449b9b322d468c06916b6e060b4d5680b2d68c",
@@ -164,7 +164,7 @@
   "docs/WINDOWS_INSTALL_VERIFICATION.md": "fcdcc2446e5901eb0ef2d520bafd0816dd9d476e07b349a2273e4e3c1ee6a651",
   "docs/diagrams/business-workflow.mmd": "57b6c8845ac3d032b5087f2bc56b6c083804fb5ff60286966dc11e2d57c43fc7",
   "docs/images/business-workflow.png": "3d84a4492bdc81c947e21a1b5e477d3b484ec3498dd3533ad8ff885917f6077b",
-  "docs/仓库文件说明.md": "2059934758d36aedd176fb6a3754f9a6156aa2fc0423b0ea6a253a52001500d9",
+  "docs/仓库文件说明.md": "086350056d62250137c52902698d96babca8e50e5e0483da0752ad94e1ae932e",
   "extension/README.md": "451b317878b29af54480bad81fafe2e5311402fbc0baa6cb40bbce8f8dd8e089",
   "extension/accounts.js": "6904b796615c751db51398c466021fbeece4cb8ef89d81f9b7af82aa04ff6794",
   "extension/background.js": "5a30e4d850867a3548aa6d906491141db461a6cb89d039cfb5f4f0341f4c9463",
@@ -242,5 +242,8 @@
   "scripts/test_bridge_release.cjs": "6a10e41087302b172209aa1ca222de568a4ace441c693733742b4123f0ed745d",
   "scripts/verify_release.py": "49f19c873e614442f51ee1f85ffe1aa012c0e3880b35a1c2cfe203fe87f7b513",
   "shopdate.py": "bcf6ea044a0b5e71713e092faeeface87e651e10952d4d405075634550bdc06a",
+  "skills/ecommerce-deep-diagnosis/SKILL.md": "4868c0f3a26fad91dce51e3b71ff944ec79ce51a943050d170ccf2e0189cc0c3",
+  "skills/ecommerce-deep-diagnosis/references/diagnosis-playbooks.md": "70f183c0034cd5730ba6bae04cc6670afa3ae8e15f4ed44086466447d198a06d",
+  "skills/ecommerce-deep-diagnosis/scripts/calc_metrics.py": "80b9a5eea5eabc8d1a27804271206f463965c41603c15f8840c327314747b737",
   "功能清单.md": "c57f4888cd374eab0802b0d8876bba25c6ce8a0d4d07490c58717a5706ce1649"
 }
