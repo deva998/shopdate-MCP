@@ -185,3 +185,31 @@ test('JD dimension timeout records target and last observed tab', async () => {
     ? {ready: false, selected: 'SPU'} : {clicked: true, target: 'SKU'};
   await assert.rejects(waitForJDDimension(step, async () => {}, 'products-sku'), /目标 SKU.*当前 SPU/);
 });
+
+test('native observer reports mismatched field names without request values', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const path = require('node:path');
+  const text = fs.readFileSync(path.join(__dirname, '../extension/jd-native.js'), 'utf8');
+  const origin = 'https://jdsz.jd.com';
+  const pathname = '/szweb/view/product/productDetail.html';
+  const endpoint = 'https://szgateway.jd.com/api/lowcode/productDetail/table/productTable.ajax';
+  const context = vm.createContext({
+    URL, location: {origin, pathname},
+    document: {querySelectorAll: () => [{href: 'https://mall.jd.com/index-123.html', innerText: 'fixture'}]},
+    XMLHttpRequest: function () {}, setTimeout: () => 1, clearTimeout: () => {},
+    fetch: async () => ({status: 200, clone: () => ({text: async () => '{}'})}),
+  });
+  vm.runInContext(text, context);
+  const job = {id: 'fixture', page: origin + pathname, endpoint, store: 'jd:mall:123',
+    requested_after: new Date(Date.now() - 1000).toISOString(), expected: {proType: 'sku', startDate: '2026-12-12'}};
+  context.jdNativeObserver({...job, op: 'install'});
+  await context.fetch(endpoint, {method: 'POST', body: '{"proType":"sku","startDate":"2026-12-11","extra":"private-value"}'});
+  const {result, diagnostics} = context.jdNativeObserver({...job, op: 'read'});
+  assert.equal(result, null);
+  assert.equal(diagnostics.seen, 1);
+  assert.deepEqual(Array.from(diagnostics.closest.fields), ['startDate']);
+  assert.equal(diagnostics.closest.extra, 1);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /2026-12-11|private-value/);
+  context.jdNativeObserver({...job, op: 'clear'});
+});

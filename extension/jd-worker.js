@@ -65,9 +65,11 @@ async function runJDNativeJob(job,options={}) {
       await settle();await step('sources');await settle();
       if((await step('source-count')).count<=2){await step('sources');await settle();}
     }
+    let captureDiagnostics;
     while(Date.now()-started<120000){
       const response=await execute(tab.id,jdNativeObserver,[{...input,op:'read'}]);
       if(response.error)throw new Error(response.error);
+      captureDiagnostics=response.diagnostics;
       if(response.result){
         const dictionary=job.report_key.startsWith('traffic-')?await execute(tab.id,readJDDimensionCapture,[]):null;
         const after=await execute(tab.id,readJDIdentity,[new URL(contract.page).pathname]);
@@ -77,7 +79,13 @@ async function runJDNativeJob(job,options={}) {
       }
       await delay(300);
     }
-    throw new Error('120秒内未捕获匹配的网页原生响应；未读取旧记录');
+    const closest=captureDiagnostics?.closest;
+    const dimension=expected.proType?'；已核验商品维度 '+expected.proType.toUpperCase():'';
+    const captureState=captureDiagnostics
+      ? '；已观察同接口请求 '+captureDiagnostics.seen+' 条，参数匹配 '+captureDiagnostics.matched+' 条'
+      : '';
+    const difference=closest?'；最接近的请求不符字段 '+(closest.fields.join('、') || '无')+'，额外字段 '+closest.extra+' 个':'';
+    throw new Error('120秒内未捕获匹配的网页原生响应'+dimension+captureState+difference+'；未读取旧记录');
   }finally{
     if(installed)try{await execute(tab.id,jdNativeObserver,[{...input,op:'clear'}]);}catch(_){}
     if(createdTab && (!options.keepCreatedTab || !handedOff))try{await chrome.tabs.remove(createdTab.id);}catch(_){}

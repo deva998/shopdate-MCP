@@ -17,7 +17,7 @@ function jdNativeObserver(input) {
   if(input.op==='read'){
     identity();
     if(!active || active.id!==input.id)throw new Error('原生响应监听任务不存在或已超时');
-    return {result:active.result,error:active.error || null};
+    return {result:active.result,error:active.error || null,diagnostics:active.diagnostics};
   }
   if(input.op!=='install')throw new Error('未知监听操作');
   if(active)throw new Error('已有原生取数任务，请等待完成');
@@ -32,7 +32,18 @@ function jdNativeObserver(input) {
   const verified=new Date().toISOString(),started=Date.now();
   const stable=v=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v && typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
   function matches(url,method,body){
-    try{return new URL(url,location.origin).href===input.endpoint && String(method).toUpperCase()==='POST' && stable(JSON.parse(body))===stable(input.expected);}catch(_){return false;}
+    try{
+      if(new URL(url,location.origin).href!==input.endpoint || String(method).toUpperCase()!=='POST')return false;
+      state.diagnostics.seen++;
+      const payload=JSON.parse(body);
+      if(!payload || Array.isArray(payload) || typeof payload!=='object')return false;
+      const fields=Object.keys(input.expected).filter(key=>stable(payload[key])!==stable(input.expected[key]));
+      const extra=Object.keys(payload).filter(key=>!Object.hasOwn(input.expected,key)).length;
+      if(!fields.length && !extra){state.diagnostics.matched++;return true;}
+      const closest=state.diagnostics.closest;
+      if(!closest || fields.length+extra<closest.fields.length+closest.extra)state.diagnostics.closest={fields,extra};
+      return false;
+    }catch(_){return false;}
   }
   function requestIdentity(url,method){
     try{
@@ -40,7 +51,7 @@ function jdNativeObserver(input) {
       identity();return true;
     }catch(error){state.error=String(error.message || error);return false;}
   }
-  const state={id:input.id,result:null,error:null};
+  const state={id:input.id,result:null,error:null,diagnostics:{seen:0,matched:0,closest:null}};
   const originalFetch=globalThis.fetch,proto=XMLHttpRequest.prototype,originalOpen=proto.open,originalSend=proto.send,requests=new WeakMap();
   function save(status,text,timestamp){
     if(globalThis[slot]!==state || state.result || Date.parse(timestamp)<Date.parse(verified))return;
