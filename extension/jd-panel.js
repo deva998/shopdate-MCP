@@ -68,6 +68,10 @@ async function restoreQuery(job,expected){
   if(job.is_yesterday)await step('yesterday');
   else {await step('calendar');await settle();await step('date-cell');}
   await settle();await step('compare');
+  if(job.report_key==='products-sku' || job.report_key==='products-spu'){
+    await waitForJDReportDate(step, settle, expected.startDate);
+    await step('product-submit');
+  }
   if(job.report_key==='traffic-level2'){
     await settle();await step('sources');await settle();
     if((await step('source-count')).count<=2){await step('sources');await settle();}

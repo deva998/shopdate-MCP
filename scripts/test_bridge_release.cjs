@@ -213,3 +213,44 @@ test('native observer reports mismatched field names without request values', as
   assert.doesNotMatch(JSON.stringify(diagnostics), /2026-12-11|private-value/);
   context.jdNativeObserver({...job, op: 'clear'});
 });
+
+test('JD product submit clicks only the unique query control on the verified scope', () => {
+  const sandbox = vm.createContext({
+    module: {exports: {}}, URL,
+    location: {origin: 'https://jdsz.jd.com', pathname: '/szweb/view/product/productDetail.html'},
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../extension/jd-query.js'), 'utf8'), sandbox);
+  const {nativeQueryAction} = sandbox.module.exports;
+  let clicks = 0;
+  const query = {innerText: '查询', click() { clicks++; }, getClientRects: () => [{}],
+    getAttribute: () => null};
+  const reset = {...query, innerText: '重置', click() { throw new Error('reset must not be clicked'); }};
+  const active = {getClientRects: () => [{}], getAttribute: key => key === 'aria-selected' ? 'true' : 'SKU'};
+  const channel = {getClientRects: () => [{}], querySelector: key => key === 'label'
+    ? {textContent: '渠道'} : {getAttribute: () => 'all'}};
+  let buttons = [reset, query];
+  sandbox.document = {
+    body: {innerText: '当前：2026-12-12 对比：2026-12-11'},
+    querySelectorAll(selector) {
+      if (selector === 'a[href]') return [{href: 'https://mall.jd.com/index-123.html', innerText: 'fixture'}];
+      if (selector === '.jmt--form-item-main') return [channel];
+      if (selector.includes('[role="tab"]')) return [active];
+      if (selector.includes('button')) return buttons;
+      return [];
+    },
+  };
+  const job = {key: 'products-sku', step: 'product-submit', store: 'jd:mall:123',
+    expected: {startDate:'2026-12-12', endDate:'2026-12-12', compareStartDate:'2026-12-11',
+      compareType:'hb', channel:'all'}};
+  assert.equal(nativeQueryAction(job).clicked, true);
+  assert.equal(clicks, 1);
+  assert.throws(() => nativeQueryAction({...job, key: 'products-spu'}), /维度/);
+  buttons = [query, query];
+  assert.throws(() => nativeQueryAction(job), /不唯一/);
+  buttons = [reset];
+  assert.equal(nativeQueryAction(job).clicked, false);
+  sandbox.document.body.innerText = '当前：2026-12-10 对比：2026-12-09';
+  buttons = [query];
+  assert.throws(() => nativeQueryAction(job), /日期/);
+  assert.equal(clicks, 1);
+});

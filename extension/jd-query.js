@@ -13,7 +13,7 @@ function nativeQueryAction({key,expected,step,store}) {
   function click(selector){const node=one(selector);node.click();return {clicked:true};}
   const dateSelector=value=>'[data-component-name="ComboDatePicker"][data-event-content="当前时间_'+value+'"]';
   const selected=node=>node.classList.contains('jmt-combo-date-picker-list-tag-select');
-  if(step==='inspect'){
+  function inspectScope(){
     const channelRows=select('.jmt--form-item-main').filter(row=>row.querySelector('label')?.textContent.trim()==='渠道');
     const channel=channelRows.length===1?channelRows[0].querySelector('.jmt-selector')?.getAttribute('value'):null;
     if(channel!==expected.channel)throw new Error('渠道未确认或不匹配，停止自动查询：'+channel);
@@ -21,6 +21,7 @@ function nativeQueryAction({key,expected,step,store}) {
     if(select('input[type="checkbox"]').some(e=>e.checked && e.closest('label')?.textContent.includes('仅看关注')))throw new Error('仅看关注商品已开启');
     return {channel};
   }
+  if(step==='inspect')return inspectScope();
   if(step==='dimension'){
     if(!key.startsWith('products-'))return {ready:true};
     const dimension=key==='products-spu'?'SPU':'SKU';
@@ -28,13 +29,14 @@ function nativeQueryAction({key,expected,step,store}) {
     if(node.getAttribute('aria-selected')==='true')return {ready:true};
     node.click();return {clicked:true};
   }
-  if(step==='dimension-ready'){
+  function dimensionState(){
     const tabs=select('[role="tab"][data-event-content="SKU"],[role="tab"][data-event-content="SPU"]');
     const active=tabs.filter(node=>node.getAttribute('aria-selected')==='true');
     const target=key==='products-spu'?'SPU':'SKU';
     const current=active.length===1?active[0].getAttribute('data-event-content'):null;
     return {ready:current===target && tabs.filter(node=>node.getAttribute('data-event-content')===target).length===1,selected:current};
   }
+  if(step==='dimension-ready')return dimensionState();
   if(step==='alternate'){
     const node=one(dateSelector('近7天'));
     return click(dateSelector(selected(node)?'近30天':'近7天'));
@@ -47,11 +49,25 @@ function nativeQueryAction({key,expected,step,store}) {
     return {hovered:true};
   }
   if(step==='date-cell')return click('[role="gridcell"][data-event-content="当前时间天_'+expected.startDate+'"]');
-  if(step==='date-ready'){
+  function dateState(){
     const text=document.body.innerText;
     const current=/当前[：:]\s*(\d{4}-\d{2}-\d{2})/.exec(text)?.[1];
     const previous=/对比[：:]\s*(\d{4}-\d{2}-\d{2})/.exec(text)?.[1];
     return {ready:current===expected.startDate && previous===expected.compareStartDate,current,previous};
+  }
+  if(step==='date-ready')return dateState();
+  if(step==='product-submit'){
+    if(key!=='products-sku' && key!=='products-spu')throw new Error('仅商品明细支持查询提交');
+    inspectScope();
+    if(!dimensionState().ready)throw new Error('查询前商品维度未核验');
+    if(!dateState().ready)throw new Error('查询前商品日期未核验');
+    const buttons=select('button,[role="button"]').filter(node=>(node.innerText || node.textContent || '').trim()==='查询');
+    if(!buttons.length)return {clicked:false};
+    if(buttons.length!==1)throw new Error('商品查询按钮不唯一');
+    const button=buttons[0];
+    if(button.disabled || button.getAttribute('aria-disabled')==='true')throw new Error('商品查询按钮不可用');
+    button.click();
+    return {clicked:true};
   }
   if(step==='compare'){
     const node=one('[data-component-name="ComboDatePicker"][data-event-content="对比时间_天_环比"]');
@@ -79,5 +95,14 @@ async function waitForJDDimension(step, pause, key) {
     if (observed.ready) return;
   }
   throw new Error('商品维度未切换成功：目标 ' + target + '，当前 ' + (observed?.selected || '无法确认'));
+}
+async function waitForJDReportDate(step, pause, target) {
+  let displayed;
+  for(let attempt=0;attempt<8;attempt++){
+    displayed=await step('date-ready');
+    if(displayed.ready)return;
+    await pause();
+  }
+  throw new Error('网页日期未切换成功：当前'+(displayed?.current || '未知')+'，对比'+(displayed?.previous || '未知')+'；要求'+target+'，未等待旧日期响应');
 }
 if(typeof module!=='undefined')module.exports={nativeQueryAction,waitForJDDimension};

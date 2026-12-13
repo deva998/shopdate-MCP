@@ -56,11 +56,12 @@ async function runJDNativeJob(job,options={}) {
     if(job.is_yesterday)await step('yesterday');
     else {await step('calendar');await settle();await step('date-cell');}
     await settle();await step('compare');
-    let displayed;
-    for(let attempt=0;attempt<8;attempt++){
-      displayed=await step('date-ready');if(displayed.ready)break;await settle();
+    await waitForJDReportDate(step, settle, expected.startDate);
+    if(job.report_key==='products-sku' || job.report_key==='products-spu'){
+      const observed=await execute(tab.id,jdNativeObserver,[{...input,op:'read'}]);
+      if(observed.error)throw new Error(observed.error);
+      if(!observed.result && !observed.diagnostics?.matched)await step('product-submit');
     }
-    if(!displayed?.ready)throw new Error('网页日期未切换成功：当前'+(displayed?.current || '未知')+'，对比'+(displayed?.previous || '未知')+'；要求'+expected.startDate+'，未等待旧日期响应');
     if(job.report_key==='traffic-level2'){
       await settle();await step('sources');await settle();
       if((await step('source-count')).count<=2){await step('sources');await settle();}
