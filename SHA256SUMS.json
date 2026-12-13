@@ -4,7 +4,7 @@
   "AGENTS.md": "c37eb470a982e51bfb04461c114347a0cf93139e3d53ee99b6de8ff632a9a210",
   "AGENT_INSTALL.md": "1d2e2012c28a7406a89c82966b698bb7e0e05b1cc00c1fed65130ef827f13525",
   "LICENSE": "4aecae42bad10d27d222447172dbdac99b44d091276ca95282fdd2c7cde8ba2e",
-  "README.md": "d1197ecbd9800a27c230ed36796f2713810b3f8153b53cd7f279bd0ce0f59566",
+  "README.md": "ee007258e373b3ab52e67f044752309f020d21d20ebbd3df40d350df52b7bef4",
   "components/ali/LICENSE": "5de2c0743dcd089b29742e7eba03a116c851976d55d346ca536a8275bad17ed2",
   "components/ali/references/analysis-workflows.md": "d0d0a89e84e963334a3094f31c917766648494fe7d72ae54b229e94838ca4d80",
   "components/ali/references/item-report-guide.md": "21a241ae4c42e5117f3e347b48449b9b322d468c06916b6e060b4d5680b2d68c",
@@ -242,8 +242,8 @@
   "scripts/test_bridge_release.cjs": "6a10e41087302b172209aa1ca222de568a4ace441c693733742b4123f0ed745d",
   "scripts/verify_release.py": "49f19c873e614442f51ee1f85ffe1aa012c0e3880b35a1c2cfe203fe87f7b513",
   "shopdate.py": "bcf6ea044a0b5e71713e092faeeface87e651e10952d4d405075634550bdc06a",
-  "skills/ecommerce-deep-diagnosis/SKILL.md": "4868c0f3a26fad91dce51e3b71ff944ec79ce51a943050d170ccf2e0189cc0c3",
-  "skills/ecommerce-deep-diagnosis/references/diagnosis-playbooks.md": "70f183c0034cd5730ba6bae04cc6670afa3ae8e15f4ed44086466447d198a06d",
-  "skills/ecommerce-deep-diagnosis/scripts/calc_metrics.py": "80b9a5eea5eabc8d1a27804271206f463965c41603c15f8840c327314747b737",
+  "skills/shopdate-analysis/SKILL.md": "a1e860244ca9d81783346e146f4f00faf04409a24cd6ca8aedba165c52014714",
+  "skills/shopdate-analysis/references/diagnosis-playbooks.md": "70f183c0034cd5730ba6bae04cc6670afa3ae8e15f4ed44086466447d198a06d",
+  "skills/shopdate-analysis/scripts/calc_metrics.py": "80b9a5eea5eabc8d1a27804271206f463965c41603c15f8840c327314747b737",
   "功能清单.md": "c57f4888cd374eab0802b0d8876bba25c6ce8a0d4d07490c58717a5706ce1649"
 }

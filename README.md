@@ -142,7 +142,7 @@ Windows 全新在线安装（HTTPS镜像）及生成配置的MCP调用已复测�
 
 ## 内置分析 Skill（多维经营诊断）
 
-本仓库在 `skills/ecommerce-deep-diagnosis/` 内置了与 `shopdate-jd` / `shopdate-symc` 深度配套的**多维经营诊断 Skill**（含本机零依赖精确计算脚本与标准化商业报告排版规范，数据全程不出本机）。
+本仓库在 `skills/shopdate-analysis/` 内置了与 `shopdate-jd` / `shopdate-symc` 深度配套的**多维经营诊断 Skill**（含本机零依赖精确计算脚本与标准化商业报告排版规范，数据全程不出本机）。
 
 **一键安装 Skill（支持 Antigravity / Claude Code / Cursor / Codex 等）：**
 
@@ -150,7 +150,7 @@ Windows 全新在线安装（HTTPS镜像）及生成配置的MCP调用已复测�
 npx skills add deva998/shopdate-MCP -g
 ```
 
-也可直接将本仓库的 `skills/ecommerce-deep-diagnosis` 复制到客户端对应的全局 skills 目录（如 `~/.agents/skills/` 或 `~/.claude/skills/`）。推荐使用主流主力模型（如 Gemini Pro / Claude Sonnet / GPT-4o / DeepSeek V3 及以上）以保证跨端输出结构稳定。
+也可直接将本仓库的 `skills/shopdate-analysis` 复制到客户端对应的全局 skills 目录（如 `~/.agents/skills/` 或 `~/.claude/skills/`）。推荐使用主流主力模型（如 Gemini Pro / Claude Sonnet / GPT-4o / DeepSeek V3 及以上）以保证跨端输出结构稳定。
 
 **日常使用无需记任何命令名，直接自然提问即可自动触发：**
 
