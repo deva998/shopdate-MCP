@@ -254,3 +254,35 @@ test('JD product submit clicks only the unique query control on the verified sco
   assert.throws(() => nativeQueryAction(job), /日期/);
   assert.equal(clicks, 1);
 });
+
+test('native product requests accept reordered or additional metrics only when all required metrics are present', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../extension/jd-native.js'), 'utf8');
+  const origin = 'https://jdsz.jd.com';
+  const pathname = '/szweb/view/product/productDetail.html';
+  const endpoint = 'https://szgateway.jd.com/api/lowcode/productDetail/table/productTable.ajax';
+  const context = vm.createContext({
+    URL, location: {origin, pathname},
+    document: {querySelectorAll: () => [{href: 'https://mall.jd.com/index-123.html', innerText: 'fixture'}]},
+    XMLHttpRequest: function () {}, setTimeout: () => 1, clearTimeout: () => {},
+    fetch: async () => ({status: 200, clone: () => ({text: async () => '{}'})}),
+  });
+  vm.runInContext(source, context);
+  const job = {id:'fixture',page:origin+pathname,endpoint,store:'jd:mall:123',
+    requested_after:new Date(Date.now()-1000).toISOString(),
+    expected:{proType:'sku',startDate:'2026-12-12',indicators:['amount','visitors']}};
+  const send = async payload => {
+    await context.fetch(endpoint, {method:'POST', body:JSON.stringify(payload)});
+    await new Promise(resolve => setImmediate(resolve));
+    return context.jdNativeObserver({...job,op:'read'});
+  };
+  context.jdNativeObserver({...job,op:'install'});
+  const missing=await send({...job.expected, indicators:['amount']});
+  assert.equal(missing.result,null);
+  assert.deepEqual(Array.from(missing.diagnostics.closest.missingIndicators),['visitors']);
+  assert.equal((await send({...job.expected,startDate:'2026-12-11',indicators:['visitors','amount','other']})).result,null);
+  assert.equal((await send({...job.expected,indicators:['visitors','amount','amount']})).result,null);
+  const matched=await send({...job.expected,indicators:['visitors','other','amount']});
+  assert.equal(matched.result.source,'native-page-response');
+  assert.equal(matched.diagnostics.matched,1);
+  context.jdNativeObserver({...job,op:'clear'});
+});

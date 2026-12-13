@@ -37,11 +37,26 @@ function jdNativeObserver(input) {
       state.diagnostics.seen++;
       const payload=JSON.parse(body);
       if(!payload || Array.isArray(payload) || typeof payload!=='object')return false;
-      const fields=Object.keys(input.expected).filter(key=>stable(payload[key])!==stable(input.expected[key]));
+      const expectedIndicators=input.expected.indicators;
+      const submittedIndicators=payload.indicators;
+      const product=['sku','spu'].includes(input.expected.proType) && Array.isArray(expectedIndicators);
+      const validIndicators=Array.isArray(submittedIndicators) &&
+        submittedIndicators.every(indicator=>typeof indicator==='string' && indicator.length>0) &&
+        new Set(submittedIndicators).size===submittedIndicators.length;
+      const missingIndicators=product
+        ? expectedIndicators.filter(indicator=>!validIndicators || !submittedIndicators.includes(indicator))
+        : [];
+      const fields=Object.keys(input.expected).filter(key=>{
+        if(key==='indicators' && product && validIndicators && !missingIndicators.length)return false;
+        return stable(payload[key])!==stable(input.expected[key]);
+      });
       const extra=Object.keys(payload).filter(key=>!Object.hasOwn(input.expected,key)).length;
       if(!fields.length && !extra){state.diagnostics.matched++;return true;}
       const closest=state.diagnostics.closest;
-      if(!closest || fields.length+extra<closest.fields.length+closest.extra)state.diagnostics.closest={fields,extra};
+      if(!closest || fields.length+extra<closest.fields.length+closest.extra){
+        const productMetrics=product?{missingIndicators,emptyIndicators:Array.isArray(submittedIndicators) && submittedIndicators.length===0}:{};
+        state.diagnostics.closest={fields,extra,...productMetrics};
+      }
       return false;
     }catch(_){return false;}
   }

@@ -86,7 +86,9 @@ async function runJDNativeJob(job,options={}) {
       ? '；已观察同接口请求 '+captureDiagnostics.seen+' 条，参数匹配 '+captureDiagnostics.matched+' 条'
       : '';
     const difference=closest?'；最接近的请求不符字段 '+(closest.fields.join('、') || '无')+'，额外字段 '+closest.extra+' 个':'';
-    throw new Error('120秒内未捕获匹配的网页原生响应'+dimension+captureState+difference+'；未读取旧记录');
+    const missing=closest?.emptyIndicators?'；商品表请求的指标列表为空，请检查商智商品明细的指标设置':
+      closest?.missingIndicators?.length?'；缺少登记指标 '+closest.missingIndicators.join('、'):'';
+    throw new Error('120秒内未捕获匹配的网页原生响应'+dimension+captureState+difference+missing+'；未读取旧记录');
   }finally{
     if(installed)try{await execute(tab.id,jdNativeObserver,[{...input,op:'clear'}]);}catch(_){}
     if(createdTab && (!options.keepCreatedTab || !handedOff))try{await chrome.tabs.remove(createdTab.id);}catch(_){}
