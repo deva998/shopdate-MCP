@@ -13,7 +13,8 @@ def install(platform):
     original=upstream.build
 
     def build():
-        server=original()
+        from .catalog import catalog,scenario
+        server=original(item_scenario=scenario(platform,'single_product')) if platform=='symc' else original()
 
         if platform == 'symc':
             @server.tool(description='生意经单款宝贝指标分析。按商品 ID 只读查询销售、退款退货和老客指标。store 填生意经右上角「切换」前的完整店铺显示名。默认今天，历史日期用 YYYY-MM-DD，可填起止日期。',
@@ -46,7 +47,6 @@ def install(platform):
             annotations=ToolAnnotations(read_only_hint=True,destructive_hint=False,open_world_hint=False))
         async def workflow_catalog()->str:
             import json
-            from .catalog import catalog
             return json.dumps(catalog(platform),ensure_ascii=False)
 
         @server.tool(description=(f'{platform}只读工作流。task=daily或weekly；symc另支持ad-review：无证据则新取数，evidence_path为离线重放，'

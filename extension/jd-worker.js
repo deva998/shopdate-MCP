@@ -39,7 +39,7 @@ async function runJDNativeJob(job,options={}) {
     if(!tab && pass===0 && !wrongIdentity){createdTab=await chrome.tabs.create({url:contract.page,active:false});}
     else if(!tab)break;
   }
-  if(!tab){if(createdTab)await chrome.tabs.remove(createdTab.id);throw new Error('无法核验指定店铺报表页：'+contract.page+'；'+diagnostics.join('；'));}
+  if(!tab){if(createdTab)await chrome.tabs.remove(createdTab.id);throw Object.assign(new Error('无法核验指定店铺报表页：'+contract.page+'；'+diagnostics.join('；')),{code:wrongIdentity?'identity_unverified':'page_unready'});}
   const input={id:job.id,page:contract.page,endpoint:contract.endpoint,expected,store:job.expected_store.store_key,requested_after:job.requested_after,timeout_ms:125000};
   const actions=[],started=Date.now();
   async function step(name){
@@ -47,24 +47,28 @@ async function runJDNativeJob(job,options={}) {
     actions.push(name);return value;
   }
   const settle=()=>delay(options.settleMs ?? 500);
-  let installed=false,handedOff=false;
+  const isProduct=['products-sku','products-spu'].includes(job.report_key);
+  let installed=false,handedOff=false,failureCode='page_unready';
   try{
     await execute(tab.id,jdNativeObserver,[{...input,op:'install'}]);installed=true;
     await step('inspect');
+    failureCode='dimension_unverified';
     await waitForJDDimension(step, settle, job.report_key);
+    failureCode='date_filter_failed';
     await step('alternate');await settle();
     if(job.is_yesterday)await step('yesterday');
     else {await step('calendar');await settle();await step('date-cell');}
     await settle();await step('compare');
     await waitForJDReportDate(step, settle, expected.startDate);
-    if(job.report_key==='products-sku' || job.report_key==='products-spu'){
+    failureCode='page_execution_failed';
+    if(isProduct){
       const observed=await execute(tab.id,jdNativeObserver,[{...input,op:'read'}]);
-      if(observed.error)throw new Error(observed.error);
+      if(observed.error)throw Object.assign(new Error(observed.error),{code:observed.error_code});
       if(!observed.result && !observed.diagnostics?.matched){
         await step('product-submit');
         await delay(1000);
         const submitted=await execute(tab.id,jdNativeObserver,[{...input,op:'read'}]);
-        if(submitted.error)throw new Error(submitted.error);
+        if(submitted.error)throw Object.assign(new Error(submitted.error),{code:submitted.error_code});
         if(!submitted.result && !submitted.diagnostics?.matched){
           await refreshJDProductTable(step, ()=>delay(800));
         }
@@ -77,12 +81,12 @@ async function runJDNativeJob(job,options={}) {
     let captureDiagnostics;
     while(Date.now()-started<120000){
       const response=await execute(tab.id,jdNativeObserver,[{...input,op:'read'}]);
-      if(response.error)throw new Error(response.error);
+      if(response.error)throw Object.assign(new Error(response.error),{code:response.error_code});
       captureDiagnostics=response.diagnostics;
       if(response.result){
         const dictionary=job.report_key.startsWith('traffic-')?await execute(tab.id,readJDDimensionCapture,[]):null;
         const after=await execute(tab.id,readJDIdentity,[new URL(contract.page).pathname]);
-        if(!sameStore(job.expected_store,after) || !sameStore(job.expected_store,response.result.identity))throw new Error('取数期间店铺变化');
+        if(!sameStore(job.expected_store,after) || !sameStore(job.expected_store,response.result.identity))throw Object.assign(new Error('取数期间店铺变化'),{code:'identity_unverified'});
         handedOff=true;
         return {...response.result,source_dictionary:dictionary,temporary_tab:createdTab?.id || null,identity:{...after,tab_id:tab.id},query_actions:actions,transport:'background-native'};
       }
@@ -96,11 +100,21 @@ async function runJDNativeJob(job,options={}) {
     const difference=closest?'；最接近的请求不符字段 '+(closest.fields.join('、') || '无')+'，额外字段 '+closest.extra+' 个':'';
     const missing=closest?.emptyIndicators?'；商品表请求的指标列表为空，请检查商智商品明细的指标设置':
       closest?.missingIndicators?.length?'；缺少登记指标 '+closest.missingIndicators.join('、'):'';
+    failureCode=productCaptureFailure(captureDiagnostics);
     throw new Error('120秒内未捕获匹配的网页原生响应'+dimension+captureState+difference+missing+'；未读取旧记录');
+  }catch(error){
+    if(isProduct&&!error.code)error.code=failureCode;
+    throw error;
   }finally{
     if(installed)try{await execute(tab.id,jdNativeObserver,[{...input,op:'clear'}]);}catch(_){}
     if(createdTab && (!options.keepCreatedTab || !handedOff))try{await chrome.tabs.remove(createdTab.id);}catch(_){}
   }
+}
+
+function productCaptureFailure(diagnostics){
+  if(diagnostics?.matched)return 'response_timeout';
+  if(diagnostics?.closest?.missingIndicators?.length)return 'indicators_unverified';
+  return diagnostics?.seen?'request_scope_mismatch':'request_not_observed';
 }
 
 let jdLoopRunning=false;
@@ -132,13 +146,14 @@ async function jdBackgroundLoop(){
       try{out=await (['api-probe','registered-api'].includes(job.operation)?runJDApiProbeJob(job):job.operation==='official-export'?runJDExportJob(job):runJDNativeJob(job));}
       catch(error){
         out={error:String(error.message || error)};
+        if(error.code)out.error_code=error.code;
         jdState.lastError=out.error;
         jdState.taskError=out.error;
-        jdState.lastFailure={at:Date.now(),report:job.report_key,id:job.id};
+        jdState.lastFailure={at:Date.now(),report:job.probe_key || job.report_key,id:job.id};
       }
       const delivered=await fetch(base+'/result',{method:'POST',headers:{...headers,'Content-Type':'text/plain'},body:JSON.stringify({id:job.id,...out}),signal:AbortSignal.timeout(5000)});
       jdState.running=false;
-      if(!delivered.ok){jdState.taskError='京东结果回传失败：'+delivered.status;jdState.lastFailure={at:Date.now(),report:job.report_key,id:job.id};notifyBadge();throw new Error(jdState.taskError);}
+      if(!delivered.ok){jdState.taskError='京东结果回传失败：'+delivered.status;jdState.lastFailure={at:Date.now(),report:job.probe_key || job.report_key,id:job.id};notifyBadge();throw new Error(jdState.taskError);}
       notifyBadge();
       }catch(error){
         connected=false;jdState.connected=false;jdState.running=false;jdState.lastError=String(error.message || error);notifyBadge();

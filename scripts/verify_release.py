@@ -57,6 +57,19 @@ def audit(root):
                 if any(name != 'personal_path' or not web_url_path(text, match)
                        for match in regex.finditer(text)):
                     findings.append({'path':rel.as_posix(),'rule':name})
+    release_path=root/'release-info.json'
+    if release_path.is_file():
+        release=json.loads(release_path.read_text(encoding='utf-8'))
+        readme=(root/'README.md').read_text(encoding='utf-8')
+        changelog=(root/'docs/CHANGELOG.md').read_text(encoding='utf-8')
+        tagged=re.search(r'(?m)^## (v[0-9.]+)\b',changelog)
+        public=release['last_published']
+        bridge=release['last_published_extension']
+        if not tagged or tagged.group(1)!=public or f'/releases/download/{public}/' not in readme or f'**{bridge}** 数据桥' not in readme:
+            findings.append({'path':'release-info.json','rule':'published_version_mismatch'})
+        version=json.loads((root/'extension/manifest.json').read_text(encoding='utf-8'))['version']
+        if release['package_version']==public.removeprefix('v') and version!=bridge:
+            findings.append({'path':'extension/manifest.json','rule':'published_extension_mismatch'})
     return findings
 
 

@@ -301,3 +301,133 @@ test('JD read-only product filter fallback restores original scope when waiting 
   await refreshJDProductTable(unavailable, async () => {throw new Error('unexpected wait');});
   assert.deepEqual(actions,['product-filter-on']);
 });
+
+test('JD after-sales opens the official tab and keeps the verified pagination session', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../extension/jd-aftersales.js'), 'utf8');
+  const page = 'https://shop.jd.com/jdm/trade/after-sale/independent-after-sale/list?tabCode=all';
+  const info = 'https://shop.jd.com/jdm/seller/shop/information';
+  const tabs = new Map([[1, {id:1,url:info,status:'complete'}]]);
+  const opened = [];
+  const reads = [];
+  const merchant = {store_key:'jd:mall:123',merchant_id:'fixture',kind:'fixture'};
+  const context = vm.createContext({
+    URL, setTimeout, clearTimeout, JD_ORDER_SHOP_PAGE:info,
+    readJDOrderMerchant() {},
+    chrome:{
+      tabs:{
+        query: async ({url}) => [...tabs.values()].filter(tab=>tab.url.startsWith(url.slice(0,-1))),
+        get: async id => {if (!tabs.has(id)) throw new Error('tab closed'); return tabs.get(id);},
+        create: async options => {
+          opened.push(options);
+          const tab = {id:2,status:'complete',url:options.url};
+          tabs.set(tab.id,tab);
+          return tab;
+        },
+        remove: async id => tabs.delete(id),
+      },
+      scripting:{
+        async executeScript({func,args}) {
+          if (func.name === 'afterSalesNativeRead') {
+            reads.push(args[0].page);
+            return [{result:{text:'{}',status:200}}];
+          }
+          return [{result:func.name==='readJDOrderMerchant'?merchant:{ready:true}}];
+        },
+      },
+    },
+  });
+  vm.runInContext(source, context);
+  const job = {operation:'registered-api',probe_key:'after-sales-list',launch:page,
+    expected_store:{platform:'jd',store_key:'jd:mall:123'},afs_date:'2026-12-14',
+    afs_page:1,afs_page_size:100,requested_after:new Date().toISOString()};
+  assert.equal((await context.runJDAfterSalesJob(job)).execution_page,page);
+  assert.equal((await context.runJDAfterSalesJob({...job,afs_page:2})).execution_page,page);
+  await assert.rejects(context.runJDAfterSalesJob({...job,afs_page:3,afs_date:'2026-12-13'}), /分页会话/);
+  assert.deepEqual(reads,[1,2]);
+  assert.equal(opened.length,1);
+  assert.equal(opened[0].url,page);
+  assert.equal(opened[0].active,false);
+  assert.equal(tabs.has(2),true);
+});
+
+test('JD after-sales opens the focused calendar and ignores an unrelated visible picker', async () => {
+  const code = fs.readFileSync(path.join(__dirname, '../extension/jd-aftersales.js'), 'utf8');
+  const day = '2026-12-14';
+  const begin = Date.parse(day + 'T00:00:00+08:00');
+  let typed = 0, picks = 0, open = false, queries = 0;
+  let showCalendar = true, responseMode = 'empty';
+  const doc = {};
+  class Field {
+    focus() { doc.activeElement = this; if (showCalendar && this === fields[0] && typed === 2) open = true; }
+    blur() { doc.activeElement = null; }
+    set value(value) { this.text = value; typed++; }
+    getClientRects() { return [{}]; }
+    getAttribute(key) { return key === 'aria-controls' ? 'apply-calendar' : null; }
+    click() {}
+    dispatchEvent() {}
+  }
+  const fields = [new Field(), new Field()];
+  const owner = {contains: node => node === calendar};
+  const calendar = {
+    getClientRects: () => open ? [{}] : [], closest: () => null,
+    querySelectorAll: () => [{
+      getClientRects: () => [{}], getAttribute: () => null, closest: () => null,
+      click() { if (++picks === 2) open = false; },
+    }],
+  };
+  const unrelated = {getClientRects: () => [{}], closest: () => null,
+    querySelectorAll() { throw new Error('unrelated calendar must not be operated'); }};
+  class XHR {
+    open() {}
+    addEventListener(_, callback) { this.done = callback; }
+    send() {
+      this.status = 200;
+      this.responseText = JSON.stringify(responseMode==='security' ? {code:605} : {code:200,data:{totalNum:0,content:[]}});
+      setImmediate(() => this.done?.());
+    }
+  }
+  const button = {textContent:'查询',getClientRects:()=>[{}],click(){
+    queries++;
+    assert.equal(picks,2);
+    if (responseMode==='silent') return;
+    const xhr = new context.XMLHttpRequest();
+    xhr.open('POST','https://sff.jd.com/api?appId=BHPQ4MHJBUOQZKTFTRNS&api=dsm.seller.afs.bff.serviceOrderQueryDsmService.page');
+    xhr.send(JSON.stringify({request:{data:{tabCode:'all',pageIndex:1,pageSize:10,
+      applyTimeRange:{dateBegin:begin,dateEnd:begin+86400000-1000}}}}));
+  }};
+  Object.assign(doc,{
+    getElementById: id=>id==='apply-calendar'?owner:null,
+    querySelector: selector=>selector==='.jd-pagination__sizes'?{textContent:'10条/页'}:null,
+    querySelectorAll: selector=>({'input.jd-range-input':fields,'.jd-date-range-picker':[unrelated,calendar],button:[button]})[selector]??[],
+  });
+  class CalendarClock extends Date {
+    static now() { return showCalendar ? Date.now() : (this.elapsed = (this.elapsed || 0)+1000); }
+  }
+  const context = vm.createContext({URL,Date:CalendarClock,WeakMap,crypto:require('node:crypto').webcrypto,TextEncoder,
+    HTMLInputElement:Field,XMLHttpRequest:XHR,Event:class{},KeyboardEvent:class{},document:doc,
+    location:{origin:'https://shop.jd.com',pathname:'/jdm/trade/after-sale/independent-after-sale/list',href:'https://shop.jd.com/'},
+    setTimeout:(fn,ms)=>setTimeout(fn,ms===22000?200:1),clearTimeout});
+  vm.runInContext(code,context);
+  const result=await context.afterSalesNativeRead({date:day,page:1,page_size:10});
+  assert.equal(result.status,200,result.error);
+  assert.equal(JSON.parse(result.text).data.totalNum,0);
+  assert.equal(queries,1);
+  for (const [mode, code] of [['silent','request_not_observed'],['security','security_verification'],['calendar','date_filter_failed']]) {
+    typed = 0; picks = 0; open = false;
+    responseMode = mode; showCalendar = mode !== 'calendar';
+    const failure = await context.afterSalesNativeRead({date:day,page:1,page_size:10});
+    assert.equal(failure.error_code,code,failure.error);
+    assert.equal(failure.text,undefined);
+  }
+});
+
+test('JD native product diagnostics separate missing requests, scope, metrics, and response', () => {
+  const code=fs.readFileSync(path.join(__dirname,'../extension/jd-worker.js'),'utf8');
+  const context=vm.createContext({});
+  vm.runInContext(code,context);
+  const classify=context.productCaptureFailure;
+  assert.equal(classify({seen:0,matched:0}),'request_not_observed');
+  assert.equal(classify({seen:1,matched:0}),'request_scope_mismatch');
+  assert.equal(classify({seen:1,matched:0,closest:{missingIndicators:['amount']}}),'indicators_unverified');
+  assert.equal(classify({seen:1,matched:1}),'response_timeout');
+});

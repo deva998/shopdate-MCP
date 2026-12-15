@@ -7,17 +7,17 @@ function jdNativeObserver(input) {
     return {cleared:true};
   }
   function identity(){
-    if(location.origin+location.pathname!==input.page)throw new Error('报表页面已变化');
+    if(location.origin+location.pathname!==input.page)throw Object.assign(new Error('报表页面已变化'),{code:'page_unready'});
     const links=[...new Map([...document.querySelectorAll('a[href]')]
       .filter(a=>/^https:\/\/mall\.jd\.com\/index-\d+\.html(?:[?#].*)?$/.test(a.href) && (a.innerText || a.textContent || '').trim())
       .map(a=>[a.href.split(/[?#]/)[0],a])).values()];
-    if(links.length!==1 || links[0].href.split(/[?#]/)[0]!=='https://mall.jd.com/index-'+String(input.store).replace('jd:mall:','')+'.html')throw new Error('页面店铺身份不匹配');
+    if(links.length!==1 || links[0].href.split(/[?#]/)[0]!=='https://mall.jd.com/index-'+String(input.store).replace('jd:mall:','')+'.html')throw Object.assign(new Error('页面店铺身份不匹配'),{code:'identity_unverified'});
     return {platform:'jd',store_key:input.store,name:(links[0].innerText || links[0].textContent).trim(),identity_kind:'page_mall_link',identity_anchor:links[0].href.split(/[?#]/)[0]};
   }
   if(input.op==='read'){
     identity();
     if(!active || active.id!==input.id)throw new Error('原生响应监听任务不存在或已超时');
-    return {result:active.result,error:active.error || null,diagnostics:active.diagnostics};
+    return {result:active.result,error:active.error || null,error_code:active.errorCode,diagnostics:active.diagnostics};
   }
   if(input.op!=='install')throw new Error('未知监听操作');
   if(active)throw new Error('已有原生取数任务，请等待完成');
@@ -64,7 +64,7 @@ function jdNativeObserver(input) {
     try{
       if(new URL(url,location.origin).href!==input.endpoint || String(method).toUpperCase()!=='POST')return true;
       identity();return true;
-    }catch(error){state.error=String(error.message || error);return false;}
+    }catch(error){state.error=String(error.message || error);state.errorCode=error.code;return false;}
   }
   const state={id:input.id,result:null,error:null,diagnostics:{seen:0,matched:0,closest:null}};
   const originalFetch=globalThis.fetch,proto=XMLHttpRequest.prototype,originalOpen=proto.open,originalSend=proto.send,requests=new WeakMap();
@@ -76,7 +76,7 @@ function jdNativeObserver(input) {
       if(!Number.isInteger(status) || status<100)throw new Error('原生请求尚未完成');
       state.result={status,text,identity:actual,identity_verified_at:verified,request_timestamp:timestamp,
         source:'native-page-response',capture_ms:Date.now()-started};
-    }catch(error){state.error=String(error.message || error);}
+    }catch(error){state.error=String(error.message || error);state.errorCode=error.code||'response_invalid';}
   }
   const wrappedFetch=function(resource,options){
     const timestamp=new Date().toISOString();

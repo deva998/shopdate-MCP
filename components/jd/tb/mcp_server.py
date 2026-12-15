@@ -134,6 +134,10 @@ async def doctor_diagnostics(platform, store, *, execute_fn=None, identity_budge
               'plugin_budget_ms': round(plugin_budget * 1000)}
     if pc:
         pout += '\n插件安装扫描未完成；以实际浏览器身份握手结果为准。'
+    release = os.environ.get("SHOPDATE_PACKAGE_VERSION")
+    if release:
+        release_header = f"本机 MCP 版本：{release}；配套扩展版本：{os.environ['SHOPDATE_BUNDLED_EXTENSION_VERSION']}。"
+        out = release_header + "\n" + out
     output = out + '\n\n【插件安装情况】\n' + pout.strip() + '\n\n【诊断耗时】\n' + json.dumps(timing, ensure_ascii=False)
     return code, output, err + ('\n' if err and perr else '') + perr
 
@@ -266,7 +270,8 @@ def build() -> MCPServer:
     # 工具里给 AI 看的错误一律用 ToolError：别的异常 SDK 只回「Error executing tool」，原因会被藏起来
     names = available()
     label = "、".join(display(n) for n in names)
-    mcp = MCPServer(name=server_key(), title=f"shopdate-cli · 京东（{label}）", instructions=instructions())
+    mcp = MCPServer(name=server_key(), title=f"shopdate-cli · 京东（{label}）", instructions=instructions(),
+                    version=os.environ.get('SHOPDATE_PACKAGE_VERSION',''))
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
     plat_doc = f"平台：{'、'.join(f'{n}（{display(n)}）' for n in names)}" + ("，只有一个时可以不填。" if len(names) == 1 else "。")
     help_cache: dict[tuple[str, str], str] = {}

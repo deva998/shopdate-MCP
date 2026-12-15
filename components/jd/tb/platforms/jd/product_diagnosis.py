@@ -36,7 +36,9 @@ def analyze(day,store,stock,current,previous,spu):
   if sku['total_stock']==0 and values['商品访客数'] is not None and values['商品访客数']>0:signals.append('当前总库存为0且统计日有访客')
   rows.append({'sku_id':identifier,'name':sku.get('name'),'merchant_sku_code':sku.get('merchant_sku_code'),
    'color':sku.get('color'),'size':sku.get('size'),'sale_attributes':sku['sale_attributes'],
-   'total_stock_now':sku['total_stock'],'sales_row_present':now is not None,'current':values,'previous':prior,'signals':signals})
+   'total_stock_now':sku['total_stock'],'sales_row_present':now is not None,'current':values,'previous':prior,
+   'amount_change':round(values['成交金额']-prior['成交金额'],2) if values['成交金额'] is not None and prior['成交金额'] is not None else None,
+   'signals':signals})
  def groups(key):
   grouped=defaultdict(list)
   for r in rows:grouped[r[key]].append(r)
@@ -52,6 +54,8 @@ def analyze(day,store,stock,current,previous,spu):
  values=[r['current']['成交金额'] for r in rows]
  total=sum(values) if rows and all(v is not None for v in values) else None
  matched=math.isclose(total,spu['amount'],rel_tol=0,abs_tol=.01) if total is not None and numeric(spu.get('amount')) is not None else None
+ comparable=[r for r in rows if r['amount_change'] is not None]
+ top_declines=sorted((r for r in comparable if r['amount_change']<0),key=lambda r:(r['amount_change'],r['sku_id']))[:10]
  return {'platform':'jd','store_key':store,'date':day,'compare_date':(date.fromisoformat(day)-timedelta(days=1)).isoformat(),
   'product_id':stock['product_id'],'module':'SKU规格库存转化诊断','status':'partial',
   'scope':'current_status_4_skus_historical_sales_with_current_stock','sku_count':len(rows),
@@ -59,6 +63,8 @@ def analyze(day,store,stock,current,previous,spu):
   'selected_sku_amount_sum':total,'spu_amount':spu.get('amount'),'selected_sku_amount_matches_spu':matched,
   'stock_captured_at':stock['captured_at'],'stock_report_path':stock.get('report_path'),
   'signals_count':sum(bool(r['signals']) for r in rows),
+  'comparable_amount_skus':len(comparable),'missing_amount_comparison_skus':len(rows)-len(comparable),
+  'top_declines':[{'sku_id':r['sku_id'],'amount_change':r['amount_change']} for r in top_declines],
   'limitations':['官方SKU编号精确关联；不按标题、货号片段或规格相似度猜配。',
    '库存是当前总库存且仅skuStatusList=[4]，不是历史库存、可售库存或全部状态SKU；不能证明历史销量变化由缺货导致。',
    '未出现的销售行和空指标保留缺失，不补零；仅在所选SKU金额均已知时与SPU金额核对，金额相符不证明历史所有SKU均已覆盖。',
@@ -101,7 +107,10 @@ def collect(day,store,product):
 def markdown(r):
  def text(v):return str(v if v is not None else '未提供').replace('|','／').replace('\n',' ')
  lines=['# 京东 · SKU规格库存转化诊断',f"统计日：{r['date']}；商品：{r['product_id']}；当前库存采集：{r['stock_captured_at']}。",'',
-  *['- '+s for s in r['limitations']],'',
+  *['- '+s for s in r['limitations']],'','## 两日成交变化',
+  f"对照日：{r['compare_date']}。两日成交额可比 SKU：{r['comparable_amount_skus']}/{r['sku_count']}。",
+  *[f"- SKU {item['sku_id']}：{formatted(item['amount_change'],'元')}" for item in r['top_declines']],
+  '复核时使用同一店铺、商品与统计口径，跟踪成交金额、商品访客数和 SKU 转化率；库存记录标明重新采集时间。','','## SKU 明细','',
   '| SKU | 官方颜色 | 官方尺码 | 原生规格 | 当前总库存 | 统计日金额 | 统计日访客 | SKU转化率 | 核查线索 |','|---|---|---|---|---:|---:|---:|---:|---|']
  for item in r['items']:
   m=item['current'];lines.append('| '+' | '.join([item['sku_id'],text(item['color']),text(item['size']),text(' / '.join(item['sale_attributes'])),

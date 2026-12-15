@@ -1,7 +1,8 @@
 """单品诊断报告第 3 步：检查 AI 的分析，把数据和分析排成单文件网页（数据内嵌，断网能开，手机能看，跟随系统深浅色）。"""
 from __future__ import annotations
 
-import hashlib
+import tempfile
+from uuid import uuid4
 import json
 from html import escape
 from pathlib import Path
@@ -14,7 +15,7 @@ from .build import aliases, check, view
 TEMPLATE = Path(__file__).with_name("template.html")
 GUIDE = "references/item-report-guide.md"
 # 网页只嵌七页用得到的（流量来源、深挖、竞品只进数据文件和配套表格，给 AI 写分析用）
-PAGE_KEYS = ("meta", "daily", "shop_daily", "total", "bench", "best", "floor", "plan", "analysis", "errors", "anomalies", "masked")
+PAGE_KEYS = ("meta", "daily", "shop_daily", "total", "bench", "best", "floor", "plan", "analysis", "errors", "anomalies", "declining", "masked")
 
 
 def render(data: dict[str, Any], analysis: dict[str, Any], *, mask: bool = False) -> str:
@@ -66,15 +67,27 @@ def load_pair(analysis_file: str, data_file: str | None = None) -> tuple[dict[st
 def write_html(analysis_file: str, data_file: str | None = None, *, mask: bool = False) -> Path:
     data, analysis, d_path = load_pair(analysis_file, data_file)
     v = view(data, analysis, mask=mask)
-    if mask:   # 脱敏版的文件名也不带商品 ID
-        tag = hashlib.sha1(d_path.name.encode()).hexdigest()[:6]
-        out = d_path.with_name(f"report-{data['meta']['end']}-masked-{tag}.html")
-        write_mapping(view(data, analysis), out.with_suffix(".mapping.txt"))
-    else:
-        out = d_path.with_name(d_path.name.replace(".data.json", ".html"))
-    out.write_text(page(v), encoding="utf-8")
-    xlsx.write(v, out.with_suffix(".xlsx"))
-    return out
+    if not mask:
+        out = d_path.with_name(d_path.name.removesuffix(".data.json") + ".html") if d_path.name.endswith(".data.json") else d_path.with_suffix(".html")
+        out.write_text(page(v), encoding="utf-8")
+        xlsx.write(v, out.with_suffix(".xlsx"))
+        return out
+
+    tag = uuid4().hex[:12]
+    bundle = f"report-{data['meta']['end']}-masked-{tag}"
+    share_root = d_path.parent / "share"
+    private_root = d_path.parent / "private"
+    share_root.mkdir(exist_ok=True)
+    private_root.mkdir(exist_ok=True)
+    # Stage both public files outside share. Publish the folder only once both are ready.
+    with tempfile.TemporaryDirectory(dir=private_root) as staging:
+        draft = Path(staging) / bundle
+        draft.mkdir()
+        (draft / "report.html").write_text(page(v), encoding="utf-8")
+        xlsx.write(v, draft / "report.xlsx")
+        write_mapping(view(data, analysis), private_root / f"{bundle}.mapping.txt")
+        draft.rename(share_root / bundle)
+    return share_root / bundle / "report.html"
 
 
 def write_mapping(v: dict[str, Any], path: Path) -> Path:

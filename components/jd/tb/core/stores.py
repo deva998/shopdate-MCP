@@ -10,10 +10,11 @@ from .bridge import BridgeServer
 
 class StoreRows(list):
     """List-compatible identities with non-sensitive handoff timing evidence."""
-    def __init__(self,rows,bridge_timings=None,discovery=None):
+    def __init__(self,rows,bridge_timings=None,discovery=None,extension_version=None):
         super().__init__(rows)
         self.bridge_timings=bridge_timings
         self.discovery=discovery
+        self.extension_version=extension_version
 
 
 def choose_store(rows, platform, store):
@@ -63,7 +64,7 @@ def discover(platform=''):
             if platform=='jd' and not rows and attempt==0:continue
             diagnostic={'state':'confirmed' if rows else 'unknown','recovered':len(attempts)>1 and bool(rows),
               'attempts':attempts,'elapsed_ms':round((time.monotonic()-tick)*1000)}
-            return StoreRows(rows,result.get('bridge_timings'),diagnostic)
+            return StoreRows(rows,result.get('bridge_timings'),diagnostic,result.get('bridge_client_version') or bridge.extension_version)
     finally:
         if started:bridge.stop()
         else:bridge.server_close()

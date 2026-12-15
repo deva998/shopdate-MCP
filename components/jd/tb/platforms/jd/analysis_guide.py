@@ -41,6 +41,9 @@ def guide(topic='', *, document=None):
     if len(matches) != 1:
         raise ValueError('京东分析主题不存在或不唯一：' + topic + '。可用：' + '、'.join(sections))
     name = matches[0]
+    from shopdate_workflows.catalog import scenario
+    key={'商品诊断与当前库存':'single_product','订单与退货归因':'after_sales'}.get(name)
+    if key:result['scenario']=scenario('jd',key)
     result.update(topic=name, modules=[row for row in rows if row['topic'] == name],
                   content=common + '\n\n' + sections[name])
     return result

@@ -29,7 +29,9 @@ def parse_sample(sample, *, sample_only=True):
     if payload.get('header',{}).get('code')!=0 or payload.get('errors'):
         raise ValueError('商品接口业务状态失败')
     body=payload.get('body') or {};rows=body.get('data')
-    if not isinstance(rows,list) or not rows:raise ValueError('商品响应缺少数据数组')
+    if not isinstance(rows,list):raise ValueError('[response_invalid] 商品响应缺少数据数组')
+    official_empty=type(body.get('size')) is int and body['size']==0 and not rows
+    if not rows and not official_empty:raise ValueError('[response_invalid] 商品数据数组为空，缺少可确认的零记录数')
     items=[];summary=None;seen=set()
     for row in rows:
         if not isinstance(row,dict):raise ValueError('商品记录结构异常')
@@ -45,6 +47,7 @@ def parse_sample(sample, *, sample_only=True):
         seen.add(item[id_field]);items.append(item)
     return {'date':day,'compare_date':previous,'dimension':dimension,'channel':'all',
        'coverage':'sample_only' if sample_only else 'returned_rows_only','complete':None,'reported_size':body.get('size'),
+       'data_status':'official_empty' if official_empty and not sample_only else 'returned_rows_only',
        'original_body_data_length':(sample.get('response_metadata') or {}).get('original_body_data_length'),
        'captured_rows':len(rows),'captured_item_rows':len(items),'summary':summary,'items':items,
        'missing_metrics':[name for name,field,_ in FIELDS if not any(numeric(r.get(field)) is not None for r in rows)],

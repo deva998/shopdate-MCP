@@ -743,6 +743,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     print("== tb sycm doctor ==")
     try:
         cookies = load_taobao_cookies()
+        bridge = getattr(_CLIENT, "_bridge_server", None)
+        print(f"Chrome 实际连接的扩展版本：{getattr(bridge, 'extension_version', None) or '未报告'}")
         print(f"✓ 读到 {len(cookies)} 个 taobao 域 cookie" if len(cookies)
               else "✓ 通过浏览器插件取数（登录态在浏览器里，不读 cookie 文件）")
         if not cookies.get("_tb_token_"):

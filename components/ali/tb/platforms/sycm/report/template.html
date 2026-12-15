@@ -149,10 +149,9 @@ const X=label=>MASK?(label.includes('/日')?label.replace('/日','指数/日'):l
 const money=n=>!num(n)?'-':(MASK?fmt(n):Number(n).toLocaleString('en-US',{maximumFractionDigits:2}));
 const unit=MASK?'<small>指数</small>':'<small>元</small>';
 const I=DATA.daily,S=DATA.shop_daily,P=DATA.total;
-const N=M.days,ND=I.length;
+const N=M.days,ND=P.coverage.expected_days;
 const first=I[0],last=I[I.length-1];
-const sum=(a,k)=>a.reduce((s,x)=>s+(x[k]||0),0);
-const declining=sum(I.slice(N),'amt')<sum(I.slice(0,N),'amt');
+const declining=DATA.declining;
 const per=M.periods,later=per['分析周期'],earlier=per['对比周期'];
 const mmdd=d=>d?d.slice(5):'';
 const cnt=n=>n===2?'两':(n<=10?CN[n-1]:String(n));                 // 两条硬伤、三阶段路线图
@@ -268,7 +267,7 @@ $('#tabs').addEventListener('click',e=>{
   $('#p-overview').innerHTML=`
 <h2>一、结论摘要</h2>
 <div class="grid g3">
-  ${kpi('日均支付金额（'+ND+'天）',money(P.amt/ND)+' '+unit,X('区间合计')+' '+money(P.amt))}
+  ${kpi('日均支付金额（'+ND+'天）',money(num(P.amt)?P.amt/ND:null)+' '+unit,X('区间合计')+' '+money(P.amt))}
   ${kpi(ND+'天'+X('支付金额'),money(P.amt)+' '+unit,X('支付买家')+' '+fmt(P.byr)+'｜'+X('客单价')+' '+fmt1(P.aov))}
   ${kpi('支付转化率',pv(P.cv)+' <small>%</small>','搜索引导转化率 '+pr(P.seCv))}
   ${kpi('加购率',pv(P.cartRate)+' <small>%</small>',X('加购人数')+' '+fmt(P.cartByr))}
@@ -317,7 +316,7 @@ ${I.map(x=>'<tr><td>'+x.d+'</td><td>'+fmt(x.uv)+'</td><td>'+fmt(x.pv)+'</td><td>
 </tbody></table></div>
 `;
   // 本宝贝和店铺大盘量级差得多：各自按整段日均 = 100 折成指数再比走势
-  const idx=(a,k)=>{const m=sum(a,k)/(a.length||1);return a.map(x=>m?Math.round((x[k]||0)/m*1000)/10:0);};
+  const idx=(a,k)=>{const known=a.filter(x=>num(x[k]));const m=known.length?known.reduce((s,x)=>s+x[k],0)/known.length:null;return a.map(x=>m&&num(x[k])?Math.round(x[k]/m*1000)/10:null);};
   const shopAmt=(()=>{const by={};S.forEach(x=>by[x.d]=x);return idx(I.map(x=>by[x.d]||{}),'amt');})();
   const l1=[{name:X('支付金额'),data:I.map(x=>x.amt),color:'#9DC3E6',type:'bar'},
             {name:'支付转化率(%)',data:I.map(x=>num(x.cv)?x.cv*100:null),color:'#C00000',type:'line',axis:'r'}];
@@ -417,7 +416,7 @@ ${all.slice(0,12).map(x=>'<tr'+(x.me?' class="hi"':'')+'><td>'+esc(x.id)+'</td><
 <div class="tw"><table id="t-target"><thead><tr><th>维度</th><th>指标</th><th>基线（后${N}天日均）</th><th>D${PL.days} 目标</th><th>变化</th></tr></thead><tbody>
 ${PL.targets.map(t=>{const ch=change(t);const lbl=t.单位==='rate'?t.指标:X(t.指标);return '<tr><td><span class="badge '+dimBadge(t.维度)+'">'+t.维度+'</span></td><td class="l">'+lbl+'</td><td>'+fmtT(t,t.基线)+'</td><td><b>'+fmtT(t,t.目标)+'</b></td><td class="'+dcls(ch[1],t.指标.includes('跳失'))+'">'+ch[0]+'</td></tr>';}).join('')}
 </tbody></table></div>
-<div class="note ok">目标校验：目标${X('访客')} ${small(PL.base_uv*last.uv)} × ${pr(last.cv)} × ${X('客单价')} ${fmt1(PL.base_aov*last.aov)} ≈ <b>目标${X('日均支付金额')} ${money(PL.final_gmv)}</b>，与阶段目标自洽。</div>
+<div class="note">目标日均支付金额 ${num(PL.final_gmv)?money(PL.final_gmv):'缺少完整基线，暂不可计算'}。</div>
 <h3>5.2 ${cnt(ST.length)}阶段路线图</h3>
 <div class="grid g3">${cards}</div>
 <h3>5.3 门槛爬坡曲线（可核对每日是否在轨）</h3>
@@ -436,7 +435,7 @@ ${risks.map(r=>'<tr><td class="l">'+md(r.risk)+'</td><td class="l">'+md(r.counte
   const R=PL.ramp;
   makeChart($('#c4'),{labels:R.map(r=>'D'+r.d),series:[
     {name:'当日'+X('支付金额')+'门槛',data:R.map(r=>r.gmv),color:'#2F5597',type:'line'},
-    {name:'当日转化率门槛(%)',data:R.map(r=>r.cv*100),color:'#C00000',type:'line',axis:'r',dash:'6 4'}],
+    {name:'当日转化率门槛(%)',data:R.map(r=>num(r.cv)?r.cv*100:null),color:'#C00000',type:'line',axis:'r',dash:'6 4'}],
     height:300,fmtL:v=>fmt(v),fmtR:axisPct,fmtTip:{['当日'+X('支付金额')+'门槛']:v=>money(v),'当日转化率门槛(%)':v=>v.toFixed(2)+'%'}});
   $('#l4').innerHTML='<span><i style="background:#2F5597"></i>当日'+X('支付金额')+'门槛</span><span><i style="background:#C00000"></i>当日转化率门槛(%)</span>';
 })();
@@ -444,6 +443,10 @@ ${risks.map(r=>'<tr><td class="l">'+md(r.risk)+'</td><td class="l">'+md(r.counte
 /* ---------- 6 模拟器 ---------- */
 (function(){
   const U0=PL.base_uv,CV0=PL.base_cv,AOV0=PL.base_aov,G0=PL.base_gmv,TGT=PL.final_gmv;
+  if(!PL.baseline_complete || !num(TGT)){
+    $('#p-sim').innerHTML='<h2>六、目标模拟器</h2><div class="note">缺少完整基线，暂不可测算。</div>';
+    return;
+  }
   const all=DATA.bench,best=all.find(b=>b.id===DATA.best);
   const PR=PL.presets,preset=p=>({uv:U0*p.uv,cv:p.cv*100,aov:AOV0*p.aov});
   const cvs=PR.map(p=>p.cv*100).concat(best&&num(best.cv)?[best.cv*100]:[]);

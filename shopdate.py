@@ -21,6 +21,10 @@ def main():
     os.environ.setdefault('TB_STATE_ROOT',str(ROOT/'.local/state'))
     os.environ['SYCM_MODE']='extension'
     os.environ['ALIMAMA_MODE']='extension'
+    release=json.loads((ROOT/'release-info.json').read_text(encoding='utf-8'))
+    manifest=json.loads((ROOT/'extension/manifest.json').read_text(encoding='utf-8'))
+    os.environ['SHOPDATE_PACKAGE_VERSION']=release['package_version']
+    os.environ['SHOPDATE_BUNDLED_EXTENSION_VERSION']=manifest['version']
     info=json.loads((ROOT/'extension/bridge-config.json').read_text(encoding='utf-8'))
     for prefix in ('JD','JD_STORES','SYCM','ALIMAMA','TB_ACCOUNT','TB_STORES'):
         os.environ[prefix+'_ONLY_EXTENSION_IDS']=info['extension_id']

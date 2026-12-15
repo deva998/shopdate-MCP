@@ -24,8 +24,63 @@ def read(job_id,day,store,command='weekly-review',product_id=None,weeks=1):
     if weeks not in (1,2) or (command!='product-test' and weeks!=1) or record.get('weeks',1)!=weeks:raise ValueError('任务观察周数不符')
     return record
 
+def legacy_worker_exited(pid):
+    """Confirm process exit for jobs created before the per-job lock existed."""
+    if type(pid) is not int or not 0 < pid <= 0xffffffff:
+        return False
+    if os.name!='nt':
+        try:
+            os.kill(pid,0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+        return False
+    import ctypes
+    from ctypes import wintypes
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    kernel.OpenProcess.argtypes=(wintypes.DWORD,wintypes.BOOL,wintypes.DWORD)
+    kernel.OpenProcess.restype=wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes=(wintypes.HANDLE,wintypes.DWORD)
+    kernel.WaitForSingleObject.restype=wintypes.DWORD
+    kernel.CloseHandle.argtypes=(wintypes.HANDLE,)
+    process=kernel.OpenProcess(0x00100000,False,pid)
+    if not process:
+        return ctypes.get_last_error()==87
+    try:
+        return kernel.WaitForSingleObject(process,0)==0
+    finally:
+        kernel.CloseHandle(process)
+
+
+def reconcile_worker(record, read_record):
+    if record['status'] not in ('queued','running'):
+        return record
+    lock=BridgeLock(folder()/(record['job_id']+'.worker.lock'))
+    if not lock.try_acquire():
+        return record
+    try:
+        record=read_record()
+        if record['status']=='queued':
+            # A newly spawned worker may not have imported this module yet.
+            age=(datetime.now(timezone.utc)-datetime.fromisoformat(record['started_at'])).total_seconds()
+            exited=age>=60
+        else:
+            exited=record['status']=='running' and (record.get('worker_lock') or legacy_worker_exited(record.get('pid')))
+        if exited:
+            record.update(status='interrupted',finished_at=datetime.now(timezone.utc).isoformat(),
+                          error='后台任务进程已退出或未完成启动，可重新发起原任务。')
+            write_json(folder()/(record['job_id']+'.json'),record)
+        return record
+    finally:
+        lock.release()
+
+
 def status(job_id,day,store,command='weekly-review',product_id=None,weeks=1):
-    record=read(job_id,day,store,command,product_id,weeks)
+    def read_record():
+        return read(job_id,day,store,command,product_id,weeks)
+
+    record=reconcile_worker(read_record(),read_record)
     log=folder()/(job_id+'.log')
     if log.exists():
         with log.open('rb') as stream:
@@ -51,8 +106,8 @@ def start(day,store,command='weekly-review',product_id=None,weeks=1):
         if command=='product-test':suffix+='_weeks'+str(weeks)
         active=folder()/(store.replace(':','_')+'_'+day+suffix+'.active')
         if active.exists():
-            prior=read(active.read_text(encoding='ascii').strip(),day,store,command,product_id,weeks)
-            if prior['status'] in ('queued','running'):return status(prior['job_id'],day,store,command,product_id,weeks)
+            prior=status(active.read_text(encoding='ascii').strip(),day,store,command,product_id,weeks)
+            if prior['status'] in ('queued','running'):return prior
         job_id=uuid.uuid4().hex
         record={'job_id':job_id,'status':'queued','platform':'jd','store_key':store,'date':day,'command':command,
           'started_at':datetime.now(timezone.utc).isoformat()}
@@ -75,11 +130,22 @@ def start(day,store,command='weekly-review',product_id=None,weeks=1):
 
 def work(job_id,day,store,command='weekly-review',product_id=None,weeks=1):
     record=read(job_id,day,store,command,product_id,weeks)
+    lock=BridgeLock(folder()/(record['job_id']+'.worker.lock'))
+    if not lock.try_acquire():
+        raise ValueError('任务已有后台进程，不重复执行')
+    try:
+        run_locked(job_id,day,store,command,product_id,weeks)
+    finally:
+        lock.release()
+
+
+def run_locked(job_id,day,store,command,product_id,weeks):
+    record=read(job_id,day,store,command,product_id,weeks)
     if record['status']!='queued':raise ValueError('任务已领取或结束，不重复执行')
     from .power import SystemAwake
     awake=SystemAwake();power_state=awake.__enter__()
     try:
-        write_json(folder()/(job_id+'.json'),{**record,'status':'running','pid':os.getpid(),'system_awake':power_state})
+        write_json(folder()/(job_id+'.json'),{**record,'status':'running','worker_lock':True,'pid':os.getpid(),'system_awake':power_state})
         if command in ('daily-check','weekly-review'):
             if command=='weekly-review':from .weekly import collect
             else:from .daily import collect
@@ -106,7 +172,10 @@ def work(job_id,day,store,command='weekly-review',product_id=None,weeks=1):
         else:
             from .traffic_tree import collect
             report=collect(day,store)
-        result={**record,'status':'complete','data_status':report.get('status','unknown'),'finished_at':datetime.now(timezone.utc).isoformat(),'report':report}
+        data_status=report.get('status','unknown')
+        if command=='after-sales-list':
+            data_status=report.get('data_status',data_status)
+        result={**record,'status':'complete','data_status':data_status,'finished_at':datetime.now(timezone.utc).isoformat(),'report':report}
     except Exception as error:
         result={**record,'status':'failed','finished_at':datetime.now(timezone.utc).isoformat(),'error':str(error)}
     finally:awake.__exit__(None,None,None)

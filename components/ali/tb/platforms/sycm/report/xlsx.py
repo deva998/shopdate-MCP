@@ -42,7 +42,7 @@ def write(v: dict[str, Any], path: Path) -> Path:
     rows = []
     for i, r in enumerate(plan["ramp"], 2):
         rows.append([f"D{r['d']}", r["date"], names.get(r["phase"], ""), r["gmv"], r["cv"], None, None, None,
-                     f'=IF(AND(G{i}<>"",G{i}>0),H{i}/G{i},"")', f'=IF(F{i}="","",IF(F{i}>=D{i},"达标","没达标"))'])
+                     f'=IF(AND(G{i}<>"",G{i}>0),H{i}/G{i},"")', f'=IF(OR(F{i}="",D{i}=""),"",IF(F{i}>=D{i},"达标","没达标"))'])
     ws = _sheet(wb, "执行跟踪", ["天", "日期", "阶段", f"日均支付金额门槛{unit}", "支付转化率门槛", f"实际支付金额{unit}（填）",
                                 "实际访客（填）", "实际支付买家（填）", "实际转化率", "支付金额达标"],
                 rows, {4: MONEY, 5: PCT, 6: MONEY, 9: PCT}, {3: 16, 4: 18, 6: 18})
@@ -85,5 +85,8 @@ def write(v: dict[str, Any], path: Path) -> Path:
     if sku:
         _sheet(wb, "SKU", ["SKU", "加购件数", "支付金额" + unit, "支付件数", "支付买家数"],
                [[r["sku"], r["cart"], r["amt"], r["itm"], r["byr"]] for r in sku], {2: NUM, 3: MONEY, 4: NUM, 5: NUM}, {1: 44})
+    if v["errors"]:
+        _sheet(wb, "数据缺口", ["范围", "缺口"],
+               [[entry["part"], entry["message"]] for entry in v["errors"]], widths={1: 20, 2: 70})
     wb.save(path)
     return path

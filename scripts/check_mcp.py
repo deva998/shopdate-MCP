@@ -11,6 +11,8 @@ ROOT=Path(__file__).resolve().parents[1]
 async def check():
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
+    release=json.loads((ROOT/'release-info.json').read_text(encoding='utf-8'))
+    manifest=json.loads((ROOT/'extension/manifest.json').read_text(encoding='utf-8'))
     results=[]
     for route in ('jd','symc'):
         params=StdioServerParameters(command=sys.executable,
@@ -20,6 +22,7 @@ async def check():
             async with ClientSession(reader,writer) as session:
                 init=await session.initialize()
                 assert '不使用 Computer Use' in init.instructions
+                assert init.server_info.version==release['package_version']
                 tools=await session.list_tools()
                 names=[x.name for x in tools.tools]
                 assert {'doctor','commands','run','guide','workflow','workflow_catalog'}<=set(names)
@@ -35,7 +38,18 @@ async def check():
                 assert not result.is_error
                 result=await session.call_tool('workflow_catalog',{})
                 assert not result.is_error
+                scenarios=json.loads(result.content[0].text)['modules']
+                single_product=next(row for row in scenarios if row['id']=='single_product')
+                guide=await session.call_tool('guide',{'topic':single_product['guide_topic']})
+                assert not guide.is_error
+                assert single_product['completion'] in guide.content[0].text
+                product_help=await session.call_tool('commands',{
+                    'platform':single_product['command_platform'],'command':single_product['commands'][0]})
+                assert not product_help.is_error
+                option='--product-id' if route=='jd' else '--track'
+                assert option in product_help.content[0].text
                 results.append({'route':route,'server':init.server_info.name,'tools':names,
+                    'mcp_version':init.server_info.version,'bundled_extension_version':manifest['version'],
                     'help_platforms':platforms,'business_requests':0})
     print(json.dumps({'status':'passed','results':results},ensure_ascii=False,indent=2))
 

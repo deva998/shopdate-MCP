@@ -1,14 +1,50 @@
 """Registered native report contracts and bounded presentation."""
 from ...runtime import extension_dir
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+from uuid import uuid4
 from . import product_contract,traffic_contract
 
 ROOT=Path(__file__).resolve().parents[3]
 
 def contracts():
     return json.loads((extension_dir()/'report-contracts.json').read_text(encoding='utf-8'))
+
+def latest_local_checks(store):
+    """Summarize saved reports for the confirmed store without replaying or querying them."""
+    folder=ROOT/'data/jd'/store.replace(':','_')
+    checks={}
+    for key in ('after-sales-full','products-sku','products-spu'):
+        latest=None
+        for path in folder.glob(f'*/{key}/**/report.json'):
+            try:
+                updated=path.stat()
+            except OSError:
+                continue
+            if latest is None or updated.st_mtime_ns>latest[0].st_mtime_ns:
+                latest=(updated,path)
+        if latest is None:
+            checks[key]={'status':'no_local_report'}
+            continue
+        updated,path=latest
+        entry={'status':'saved_report','file_updated_at':datetime.fromtimestamp(updated.st_mtime,timezone.utc).isoformat(),
+               'report_path':str(path)}
+        try:
+            if updated.st_size<=8*1024*1024:
+                report=json.loads(path.read_text(encoding='utf-8'))
+                actual=report.get('store_key') or (report.get('store') or {}).get('store_key')
+                if actual!=store:
+                    raise ValueError('报告店铺身份与自检店铺不一致')
+                entry.update({field:report[field] for field in ('date','data_status','error_code','whole_day_complete','captured_item_rows') if field in report})
+                if 'data_status' not in entry:
+                    entry['data_status']='previous_format'
+        except (OSError,ValueError,TypeError,AttributeError):
+            entry['status']='unreadable_report'
+        checks[key]=entry
+    return checks
+
 
 def save(result,request,key):
     payload=json.loads(result['text'])
@@ -32,8 +68,9 @@ def save(result,request,key):
       bridge_client_version=result.get('bridge_client_version'),query_actions=result.get('query_actions',[]),
       identity_verified_at=result.get('identity_verified_at'),transport=result.get('transport'))
     if result.get('api_proof'):report['api_proof']=result['api_proof']
-    folder=ROOT/'data/jd'/result['identity']['store_key'].replace(':','_')/request['startDate']/key
-    folder.mkdir(parents=True,exist_ok=True)
+    stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    folder=ROOT/'data/jd'/result['identity']['store_key'].replace(':','_')/request['startDate']/key/(stamp+'-'+uuid4().hex[:8])
+    folder.mkdir(parents=True,exist_ok=False)
     raw=result['text'].encode('utf-8')
     report['response_sha256']=hashlib.sha256(raw).hexdigest()
     (folder/'response.json').write_bytes(raw)

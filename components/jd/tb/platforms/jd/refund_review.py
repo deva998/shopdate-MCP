@@ -42,6 +42,9 @@ def markdown(report):
         lines.append(f"| {name} | {fmt(m['current'])} | {fmt(m['previous'])} | {delta} |")
     lines+=['','分项数值核对：'+str(report['component_reconciliation']),*['- '+s for s in report['limitations']],'仍缺：'+'；'.join(report['missing_sources'])]
     cases=report.get('application_day_cases',{})
+    if cases.get('using_previous_complete_snapshot'):
+        latest=cases['latest_attempt']
+        lines+=['',f"最近一次售后取数状态：{latest.get('data_status') or latest['status']}。下方使用上一次已核验的完整快照。"]
     if cases.get('status')=='verified':
         lines+=['','## 已核验申请日服务单',f"申请日：{cases['date']}；唯一服务单{cases['unique_service_count']}张；原因已知{cases['reason_known_services']}张、未知{cases['reason_missing_services']}张。",f"状态采集时间：{cases['captured_from']} 至 {cases['captured_to']}；与上方退款事件窗口分开解读。"]
         lines+=['- '+name+'：'+str(count)+'张服务单' for name,count in cases['reason_distribution'].items()]
@@ -50,13 +53,25 @@ def markdown(report):
 
 def saved_cases(day,store,*,root=None):
     """Replay local business projections; never acquire more pages implicitly."""
-    from .after_sales import parse,aggregate
     root=Path(root) if root is not None else ROOT
     base=root/'data/jd'/store.replace(':','_')/day
     paths=sorted((base/'after-sales-full').glob('*/report.json'))
     if not paths:return {'status':'unavailable','date':day,'time_basis':'application_day'}
+    latest=replay_cases(paths[-1],base,day,store)
+    if latest.get('status')=='verified':
+        return latest
+    for path in reversed(paths[:-1]):
+        prior=replay_cases(path,base,day,store)
+        if prior.get('status')=='verified':
+            return {**prior,'using_previous_complete_snapshot':True,'latest_attempt':latest}
+    return latest
+
+
+def replay_cases(path,base,day,store):
+    from .after_sales import parse,aggregate
+
     try:
-        full=json.loads(paths[-1].read_text(encoding='utf-8'));pages=[];times=[]
+        full=json.loads(path.read_text(encoding='utf-8'));pages=[];times=[]
         if full.get('store_key')!=store or full.get('date')!=day:raise ValueError('售后缓存店铺或申请日不符')
         for index,filename in enumerate(full['page_reports'],1):
             p=Path(filename).resolve()
@@ -67,11 +82,17 @@ def saved_cases(day,store,*,root=None):
             if replay['orders']!=r['orders']:raise ValueError('售后分页记录与原文不符')
             replay['report_path']=str(p);pages.append(replay);times.append(proof['received_at'])
         result=aggregate(pages,day,store)
-        if not result['whole_day_complete'] or not full.get('whole_day_complete'):return {'status':'partial','date':day,'time_basis':'application_day','unique_service_count':result['unique_service_count'],'missing_services':result['missing_services'],'errors':result['errors']}
+        if not result['whole_day_complete'] or not full.get('whole_day_complete'):
+            issues=list(dict.fromkeys([*result['errors'],*full.get('errors',[])]))
+            return {'status':'partial','date':day,'time_basis':'application_day',
+                'data_status':result['data_status'] if not result['whole_day_complete'] else 'partial_pagination',
+                'report_path':str(path),
+                'error_code':full.get('error_code') or result['error_code'],
+                'unique_service_count':result['unique_service_count'],'missing_services':result['missing_services'],'errors':issues}
         for key in ['unique_service_count','official_total','reason_distribution','refund_amount_known_sum']:
             if result[key]!=full[key]:raise ValueError('售后整日汇总与原文重放不符')
-        return {k:v for k,v in result.items() if k not in ('orders','item_hotspots','page_reports')}|{'status':'verified','captured_from':min(times),'captured_to':max(times),'item_service_hotspots_top10':result['item_hotspots'][:10],'report_path':str(paths[-1])}
-    except (OSError,ValueError,KeyError,TypeError) as exc:return {'status':'invalid','date':day,'time_basis':'application_day','error':str(exc)}
+        return {k:v for k,v in result.items() if k not in ('orders','item_hotspots','page_reports')}|{'status':'verified','captured_from':min(times),'captured_to':max(times),'item_service_hotspots_top10':result['item_hotspots'][:10],'report_path':str(path)}
+    except (OSError,ValueError,KeyError,TypeError) as exc:return {'status':'invalid','date':day,'time_basis':'application_day','report_path':str(path),'error':str(exc)}
 
 def saved_context(day,store,*,root=None):
     from .panorama import load_overview

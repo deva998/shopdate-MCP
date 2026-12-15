@@ -136,6 +136,10 @@ async def doctor_diagnostics(platform: str, *, execute_fn=None, identity_budget:
     }
     if pc:
         pout += "\n插件安装扫描未完成；以实际浏览器身份握手结果为准。"
+    release = os.environ.get("SHOPDATE_PACKAGE_VERSION")
+    if release:
+        release_header = f"本机 MCP 版本：{release}；配套扩展版本：{os.environ['SHOPDATE_BUNDLED_EXTENSION_VERSION']}。"
+        out = release_header + "\n" + out
     output = out + "\n\n【插件安装情况】\n" + pout.strip() + "\n\n【诊断耗时】\n" + json.dumps(timing, ensure_ascii=False)
     return code, output, err + ("\n" if err and perr else "") + perr
 
@@ -241,11 +245,12 @@ def guides() -> dict[str, tuple[str, str]]:
     return {(f"{name}（{title}）" if seen[name] > 1 else name): body for name, title, body in found}
 
 
-def build() -> MCPServer:
+def build(*, item_scenario=None) -> MCPServer:
     # 工具里给 AI 看的错误一律用 ToolError：别的异常 SDK 只回「Error executing tool」，原因会被藏起来
     names = available()
     label = "、".join(display(n) for n in names)
-    mcp = MCPServer(name=server_key(), title=f"shopdate-cli · 阿里（{label}）", instructions=instructions())
+    mcp = MCPServer(name=server_key(), title=f"shopdate-cli · 阿里（{label}）", instructions=instructions(),
+                    version=os.environ.get('SHOPDATE_PACKAGE_VERSION',''))
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
     plat_doc = f"平台：{'、'.join(f'{n}（{display(n)}）' for n in names)}" + ("，只有一个时可以不填。" if len(names) == 1 else "。")
     help_cache: dict[tuple[str, str], str] = {}
@@ -321,10 +326,14 @@ def build() -> MCPServer:
             return "这个包没有附带分析方法。"
         if not topic:
             return "分析方法主题：\n" + "\n".join(f"· {t}" for t in topics)
-        hit = topics.get(topic) or next((v for k, v in topics.items() if topic in k), None)
+        resolved = topic if topic in topics else next((name for name in topics if topic in name), None)
+        hit = topics.get(resolved)
         if not hit:
             raise ToolError(f"没有这个主题：{topic}。可用：{'、'.join(topics)}")
-        return "\n\n".join(x for x in hit if x)
+        result = "\n\n".join(x for x in hit if x)
+        if item_scenario and resolved == item_scenario['guide_topic']:
+            result += f"\n\n取数核验：{item_scenario['required_evidence']}\n交付：{item_scenario['completion']}"
+        return result
 
     return mcp
 

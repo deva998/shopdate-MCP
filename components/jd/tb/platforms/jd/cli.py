@@ -54,7 +54,9 @@ def capture(request, operation, expected=None,report_key='overview',bridge=None)
         if owns_bridge:
             if started:bridge.stop()
             else:bridge.server_close()
-    if result.get('error'):raise ValueError(result['error'])
+    if result.get('error'):
+        from .api_client import JDQueryError
+        raise JDQueryError(result['error'],result.get('error_code'))
     identity=result.get('identity')
     if not isinstance(identity,dict) or not identity.get('store_key'):raise ValueError('响应缺少实际店铺身份，停止。')
     if expected:verify_identity(expected,identity)
@@ -107,7 +109,7 @@ def main(argv):
       'refund-cohort':'--date为付款日。重放完整付款分母、31个申请日分区和父子单缺口；--service-export-evidence可显式导入已核对官方任务、店铺、范围、列表总数和文件哈希的本机售后导出。后续重放约秒级，无需重载插件。不自动抓取或解密；观察窗完整仍不等于付款分母完整，缺证据不计算退货率。',
       'refund-enrich':'对本店本日已验收完整售后单关联原订单，先重放已保存订单和已成功查询批次，仅按缺口每批最多50个订单编号补查。返回后台任务及next_call；--job-id查状态。付款后30天按实际时刻分成熟/未成熟，仍缺完整付款日分母与整个观察窗售后，不计算真实退货率。需数据桥0.9.15，补存官方parentId并跟进已知父单；旧投影缺关系需补查，无新增权限。',
       'order-review':'只重放指定日已保存订单证据，不自动抓全日；分开显示编号完整性、金额缺失、父拆单和时间口径。',
-      'product-diagnosis':'--product-id指定商品；后台精确关联官方SKU销售、颜色尺码和15分钟内当前总库存。不归因历史缺货，不聚合组转化率。',
+      'product-diagnosis':'--product-id指定商品；后台精确关联官方SKU销售、颜色尺码和15分钟内当前总库存；报告列出两日可比SKU跌额与待复核指标。不归因历史缺货，不聚合组转化率。',
       'refund-review':'复核指定日止十四日已保存概况原文、同店身份和相邻日期口径，返回七日对前七日退款事件趋势和官方阶段拆分；另重放该申请日已保存全量服务单证据并单列原因、商品关联和状态快照。不自动补新数据，不把一个申请日当七日退款事件归因，不计算真实成交队列退货率。',
       'after-sales-list':'按申请日及全部状态顺序读取；单页10条，--all-pages用官方100条/页返回后台任务，--job-id查询已有任务。只保留服务单、商品、原因、金额、状态及时间，排除买家信息。整日完整性看whole_day_complete、官方总数和唯一服务单数；归因仍受原付款队列及观察期缺失限制。需数据桥0.9.13；2026-10-23实测18页1782张，缺失0、重复0、原因覆盖1782张。',
       'inventory-sku':'指定--product-id和--store，--date为商品归属的已核验导出日期（默认昨天）。读取当前SKU总库存快照，仅skuStatusList=[4]；不是历史/可售库存。需统一数据桥0.9.6；使用独立后台临时页，准备超时限次恢复，不需手动切前台；长期恢复以实际验收记录为准。日检、周报自动补取本次最多10件所选商品；测款纳入最多60件候选，均逐件核验15分钟时效，过期保留缺口。自动补取所选商品的缺失/过期/不完整快照，失败停止并保留partial；候选总数和未选择数另列，不冒充全店库存。',
@@ -154,6 +156,8 @@ def main(argv):
     if args.command=='doctor':
         identities=discover('jd');identity=choose_store(identities,'jd',args.store)
         print(json.dumps({'connected':True,'identity':identity,'probe':'identity_ok','data_probe':'not_run',
+          'loaded_extension_version':getattr(identities,'extension_version',None),
+          'latest_local_checks':reports.latest_local_checks(identity['store_key']),
           'note':'已识别当前登录页面身份；无需交易概况页或F12。不代表所有数据接口或七个工作流已通过验收。',
           'bridge_timings':getattr(identities,'bridge_timings',None),'discovery':getattr(identities,'discovery',None),'capabilities':capabilities()},ensure_ascii=False,indent=2));return 0
     yesterday=(datetime.now(timezone(timedelta(hours=8))).date()-timedelta(days=1)).isoformat()

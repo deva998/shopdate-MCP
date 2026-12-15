@@ -138,6 +138,15 @@ class BridgeLock:
         except OSError:
             return False
 
+    def try_acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._f = open(self.path, "a+")
+        if self._try():
+            return True
+        self._f.close()
+        self._f = None
+        return False
+
     def acquire(self, wait: float | None = None) -> None:
         import sys, time
         self.path.parent.mkdir(parents=True, exist_ok=True)

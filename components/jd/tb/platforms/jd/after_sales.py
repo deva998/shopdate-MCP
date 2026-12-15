@@ -5,7 +5,7 @@ from decimal import Decimal,InvalidOperation
 from datetime import date,datetime,timezone,timedelta
 from pathlib import Path
 import hashlib,json,re
-from .api_client import ROOT
+from .api_client import JDQueryError,ROOT
 
 PAGE='https://shop.jd.com/jdm/trade/after-sale/independent-after-sale/list?tabCode=all'
 URL='https://sff.jd.com/api?v=1.0&appId=BHPQ4MHJBUOQZKTFTRNS&api=dsm.seller.afs.bff.serviceOrderQueryDsmService.page'
@@ -45,6 +45,7 @@ def parse(payload,day,page,*,page_size=10):
     expected=max(0,min(page_size,total-(page-1)*page_size))
     return {'status':'partial','time_basis':'application_day','date':day,'page':page,'page_size':page_size,
         'official_total':total,'observed_records':len(rows),'page_records_complete':len(rows)==expected,
+        'data_status':coverage_status(page==1 and len(rows)==total,total,len(rows)),
         'whole_day_complete':page==1 and len(rows)==total,'reason_distribution':dict(reasons),
         'orders':rows,'cohort_return_rate':None,'schema':raw[0].get('schema',{}) if raw else {},
         'limitations':['按售后申请日筛选，非当日完结退款或原付款批次；不与商智完结事件直接对账。','仅为当前页服务单；未完成全日唯一服务单核验前不称全日原因占比或热点。','申请退款金额和退款成功金额分开保留；退款状态是采集时快照。','原因按官方真实返回类别计出现次数；服务单、订单和件数的分母不同。','付款队列分母、原始拆单关系及观察期未齐，不生成真实退货率或利润结论。']}
@@ -63,7 +64,12 @@ def collect(day,store,page=1,*,page_size=10,client=None):
     (folder/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
     return report
 
-def aggregate(pages,day,store,error=None):
+def coverage_status(complete,total,observed):
+    if complete:return 'official_empty' if total==0 else 'complete'
+    return 'partial_pagination' if observed or total is not None else 'unavailable'
+
+
+def aggregate(pages,day,store,error=None,*,error_code=None):
     rows=[];seen=set();issues=[];total=pages[0]['official_total'] if pages else None
     size=pages[0]['page_size'] if pages else 100
     for expected_page,p in enumerate(pages,1):
@@ -96,6 +102,7 @@ def aggregate(pages,day,store,error=None):
             row_products.add(sku);h=hotspots.setdefault(sku,{'official_ware_id':sku,'name':item.get('wareName') or item.get('skuName'),'service_count':0})
             h['service_count']+=1
     return {'status':'partial','platform':'jd','store_key':store,'date':day,'time_basis':'application_day',
+        'data_status':coverage_status(complete,total,len(seen)),'error_code':error_code or ('pagination_failed' if issues and not error else None),
         'whole_day_complete':complete,'official_total':total,'unique_service_count':len(seen),'missing_services':max(0,total-len(seen)) if total is not None else None,
         'pages_read':len(pages),'expected_pages':expected_pages,'page_size':size,'errors':issues,
         'unique_order_count':len({r['order_id'] for r in rows if r.get('order_id')}),'reason_known_services':reason_known,'reason_missing_services':len(rows)-reason_known,
@@ -112,7 +119,7 @@ def aggregate(pages,day,store,error=None):
 
 def collect_all(day,store):
     from .api_client import APIClient
-    pages=[];failure=None
+    pages=[];failure=None;error_code=None
     try:
         with APIClient({'platform':'jd','store_key':store},min_extension='0.9.13') as client:
             for index in range(1,2001):
@@ -120,9 +127,10 @@ def collect_all(day,store):
                 pages.append(collect(day,store,index,page_size=100,client=client))
                 result=aggregate(pages,day,store)
                 if result['errors'] or result['whole_day_complete']:break
-            else:failure='达到登记分页上限，未完成全日覆盖'
+            else:failure='达到登记分页上限，未完成全日覆盖';error_code='pagination_failed'
+    except JDQueryError as exc:failure=str(exc);error_code=exc.code
     except Exception as exc:failure=str(exc)
-    report=aggregate(pages,day,store,failure)
+    report=aggregate(pages,day,store,failure,error_code=error_code)
     folder=ROOT/'data/jd'/store.replace(':','_')/day/'after-sales-full'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ');folder.mkdir(parents=True,exist_ok=False)
     report['report_path']=str(folder/'report.json');report['markdown_path']=str(folder/'report.md')
     (folder/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')

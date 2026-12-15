@@ -6,7 +6,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-from .collect import sum_days
+from .collect import known, refresh_daily_evidence, sum_days
 
 DEFAULT_PLAN_DAYS = 45
 # 目标里的倍数（相对基线）和比率的合理范围
@@ -92,11 +92,17 @@ def _lerp(a: float, b: float, t: float) -> float:
 def plan_calc(plan: dict[str, Any], base: dict[str, Any], earlier: dict[str, Any], start: date) -> dict[str, Any]:
     """按阶段目标，从基线线性爬坡算出每天的门槛；再给出「量·率·速」目标表、每个阶段的目标和模拟器预设。
     日均支付金额 = 日均访客 × 支付转化率 × 客单价，用相对基线的倍数算（基线没成交时退回按绝对值算）。"""
-    uv0, amt0, cv0, aov0 = base["日均访客"], base["日均支付金额"], base["支付转化率"] or 0, base["客单价"]
+    uv0, amt0, cv0, aov0 = base["日均访客"], base["日均支付金额"], base["支付转化率"], base["客单价"]
     se0 = base.get("日均搜索引导访客")
     aov_ref = aov0 or earlier.get("aov")
+    baseline_complete = all(known(v) for v in (uv0, amt0, cv0))
+
+    def times(value, multiplier):
+        return value * multiplier if known(value) else None
 
     def gmv(t: dict[str, float]) -> float | None:
+        if not baseline_complete:
+            return None
         if amt0 and cv0:
             return amt0 * t["uv"] * (t["cv"] / cv0) * t["aov"]
         return uv0 * t["uv"] * t["cv"] * aov_ref * t["aov"] if aov_ref else None
@@ -110,18 +116,19 @@ def plan_calc(plan: dict[str, Any], base: dict[str, Any], earlier: dict[str, Any
         span = p["to"] - p["from"] + 1
         for k in range(p["from"], p["to"] + 1):
             frac = (k - p["from"] + 1) / span
-            t = {key: _lerp(prev[key], t1[key], frac) for key in ("uv", "cv", "aov")}
+            t = {key: _lerp(prev[key], t1[key], frac) if prev[key] is not None and t1[key] is not None else None
+                 for key in ("uv", "cv", "aov")}
             ramp.append({"d": k, "date": (start + timedelta(days=k - 1)).isoformat(), "phase": n,
-                         "uv": round(uv0 * t["uv"], 2), "cv": round(t["cv"], 5), "gmv": _round(gmv(t))})
+                         "uv": _round(times(uv0, t["uv"])), "cv": _round(t["cv"]), "gmv": _round(gmv(t))})
         stages.append({"n": n, "name": p.get("name") or f"阶段{n}", "theme": p.get("theme") or "", "from": p["from"], "to": p["to"],
                        "dates": [(start + timedelta(days=p[k] - 1)).isoformat() for k in ("from", "to")],
-                       "uv": _round(uv0 * t1["uv"]), "se": _round(se0 * t1["se"]) if "se" in given and se0 is not None else None,
+                       "uv": _round(times(uv0, t1["uv"])), "se": _round(se0 * t1["se"]) if "se" in given and se0 is not None else None,
                        "cv": t1["cv"], "cartRate": t1["cartRate"] if "cartRate" in given else None,
                        "bounce": t1["bounce"] if "bounce" in given else None,
                        "aov": _round(aov0 * t1["aov"]) if aov0 else None, "gmv": _round(gmv(t1))})
         prev = t1
     final, g = prev, gmv(prev)
-    rows = [("量", "商品访客", "uv", uv0, uv0 * final["uv"])]
+    rows = [("量", "商品访客", "uv", uv0, times(uv0, final["uv"]))]
     if "se" in given and se0 is not None:
         rows.append(("量", "搜索引导访客/日", "uv", se0, se0 * final["se"]))
     rows.append(("率", "支付转化率", "rate", cv0, final["cv"]))
@@ -130,7 +137,7 @@ def plan_calc(plan: dict[str, Any], base: dict[str, Any], earlier: dict[str, Any
     if "bounce" in given:
         rows.append(("率", "跳失率", "rate", base.get("详情页跳出率"), final["bounce"]))
     rows += [("速", "客单价", "aov", aov0, aov0 * final["aov"] if aov0 else None),
-             ("速", "日均支付金额", "amt", amt0, g), ("速", "月化支付金额", "amt", amt0 * 30, g * 30 if g is not None else None)]
+             ("速", "日均支付金额", "amt", amt0, g), ("速", "月化支付金额", "amt", times(amt0, 30), times(g, 30))]
     days, last = base["天数"], phases[-1]["to"]
     presets = [{"name": "恢复基线", "uv": 1.0, "cv": cv0, "aov": 1.0}]
     if earlier.get("uv") and uv0:
@@ -145,7 +152,7 @@ def plan_calc(plan: dict[str, Any], base: dict[str, Any], earlier: dict[str, Any
             "ramp": ramp, "stages": stages, "presets": presets,
             "targets": [{"维度": dim, "指标": label, "单位": unit, "基线": _round(x), "目标": _round(y)} for dim, label, unit, x, y in rows],
             "final_gmv": _round(g), "base_gmv": amt0, "base_uv": uv0, "base_cv": cv0, "base_aov": aov0 or aov_ref,
-            "threshold_cv": phases[0]["targets"]["cv"]}
+            "threshold_cv": phases[0]["targets"]["cv"], "baseline_complete": baseline_complete and known(aov_ref)}
 
 
 def _round(v: Any) -> Any:
@@ -154,14 +161,20 @@ def _round(v: Any) -> Any:
 
 def view(data: dict[str, Any], analysis: dict[str, Any], *, mask: bool = False) -> dict[str, Any]:
     """网页和配套表格要的全部数据（网页只嵌 render.PAGE_KEYS 这几项）。"""
+    data = copy.deepcopy(data)
+    refresh_daily_evidence(data)
     days = data["meta"]["days"]
+    periods = data["meta"]["periods"]
     base = {**data["facts"]["基线"], "天数": days}
     plan = analysis["plan"]
     start = date.fromisoformat(plan["start"]) if plan.get("start") else date.fromisoformat(data["meta"]["generated"][:10])
     bench, floor = peers(copy.deepcopy(data.get("bench") or []), data["meta"]["item_id"])
     best = max((r for r in bench if r["peer"]), key=lambda r: r.get("cv") or 0, default=None)
-    out = {"meta": data["meta"], "daily": data["daily"], "shop_daily": data.get("shop_daily") or [], "halves": data["halves"],
-           "total": sum_days(data["daily"]), "bench": bench, "best": best["id"] if best else None, "floor": floor, "flow": data["flow"],
+    previous_amount = data["halves"]["对比周期"].get("amt")
+    current_amount = data["halves"]["分析周期"].get("amt")
+    out = {"declining": known(previous_amount) and known(current_amount) and current_amount < previous_amount,
+           "meta": data["meta"], "daily": data["daily"], "shop_daily": data.get("shop_daily") or [], "halves": data["halves"],
+           "total": sum_days(data["daily"], periods["对比周期"][0], periods["分析周期"][1]), "bench": bench, "best": best["id"] if best else None, "floor": floor, "flow": data["flow"],
            "deep": copy.deepcopy(data.get("deep") or {}), "compete": copy.deepcopy(data.get("compete")),
            "errors": data.get("errors") or [], "anomalies": copy.deepcopy(data.get("anomalies") or []), "analysis": analysis,
            "plan": plan_calc(plan, base, data["halves"]["对比周期"], start), "masked": mask}
@@ -202,6 +215,9 @@ def masked(v: dict[str, Any]) -> dict[str, Any]:
     for row in [*v["daily"], *v["shop_daily"], *v["halves"].values(), v["total"], *v["bench"],
                 *[r for rows in v["flow"].values() for r in rows]]:
         apply(row)
+    v["total"].pop("observed_amount", None)
+    for half in v["halves"].values():
+        half.pop("observed_amount", None)
     alias = aliases(v)          # 要在换掉商品 ID 之前算
     _mask_deep(v["deep"], scale, alias)
     codes: dict[str, str] = {}  # 同店对标表的类目名换成类目A、B……（页头的本品类目照留）
@@ -221,7 +237,8 @@ def masked(v: dict[str, Any]) -> dict[str, Any]:
     p = v["plan"]
     f_uv, f_amt, f_aov = scale["uv"], scale["amt"], scale["aov"]
     for r in p["ramp"]:
-        r["uv"] = round(r["uv"] * f_uv, 1)
+        if r["uv"] is not None:
+            r["uv"] = round(r["uv"] * f_uv, 1)
         r["gmv"] = None if r["gmv"] is None else round(r["gmv"] * f_amt, 1)
     for t in p["targets"]:
         f = {"uv": f_uv, "amt": f_amt, "aov": f_aov}.get(t["单位"])

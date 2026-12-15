@@ -33,21 +33,24 @@ def compare(ramp: list[dict[str, Any]], actual: dict[str, dict[str, Any]], throu
 def summarize(days: list[dict[str, Any]]) -> dict[str, Any]:
     known = [d for d in days if d["达标"] is not None]
     recent = known[-RECENT:]
-    s = lambda rows, k: sum(r[k] or 0 for r in rows)
+    def total(rows, key):
+        values = [row[key] for row in rows]
+        return sum(values) if values and all(collect.known(value) for value in values) else None
     streak = 0
-    for d in reversed(known):
-        if d["达标"]:
+    for d in reversed(days):
+        if d["达标"] is not False:
             break
         streak += 1
     out: dict[str, Any] = {"已过天数": len(days), "达标天数": sum(1 for d in known if d["达标"]), "有数据的天数": len(known),
                            "连续没达标": streak}
     if recent:
-        gmv, need = s(recent, "支付金额") / len(recent), s(recent, "门槛金额") / len(recent)
-        uv, byr = s(recent, "访客数"), s(recent, "支付买家数")
+        gmv, need = total(recent, "支付金额") / len(recent), total(recent, "门槛金额") / len(recent)
+        uv, byr = total(recent, "访客数"), total(recent, "支付买家数")
+        cv_target = total(recent, "门槛转化率")
         out[f"最近 {len(recent)} 天"] = {"日均支付金额": round(gmv, 2), "日均门槛": round(need, 2),
                                       "差距": f"{(gmv / need - 1) * 100:+.1f}%" if need else "-",
-                                      "支付转化率": round(byr / uv, 4) if uv else None,
-                                      "转化率门槛（平均）": round(s(recent, "门槛转化率") / len(recent), 4)}
+                                      "支付转化率": round(byr / uv, 4) if uv and byr is not None else None,
+                                      "转化率门槛（平均）": round(cv_target / len(recent), 4) if cv_target is not None else None}
     return out
 
 

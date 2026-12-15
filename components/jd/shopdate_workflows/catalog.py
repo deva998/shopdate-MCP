@@ -1,6 +1,34 @@
 """Scope catalog: implementation is separate from per-run data completeness."""
 
 
+def scenario(platform, key):
+    if key=='single_product':
+        jd=platform=='jd'
+        return {
+            'id':key,'scope':'in_scope','implementation':'existing_native_script',
+            'command_platform':'jd' if jd else 'sycm',
+            'guide_topic':'单品诊断' if jd else '单品诊断报告：AI 分析指南',
+            'commands':['product-diagnosis','product-full'] if jd else ['item-report'],
+            'required_evidence':'精确店铺和官方商品ID、统计期与对照期、有同口径的商品或SKU销售指标。',
+            'completion':('读取后台任务最终报告，给出两日可比SKU变化、证据缺口与复核指标；当前总库存写明采集时间。' if jd else
+                          '先用 item-report 取数，再按指南写分析文件；使用 --analysis 生成网页，分享时可加 --mask，复盘使用 --track。'),
+        }
+    if key=='after_sales' and platform=='jd':
+        return {
+            'id':key,'scope':'in_scope','implementation':'registered_native_queries',
+            'guide_topic':'退货归因','commands':['refund-review','after-sales-list','refund-cohort'],
+            'required_evidence':'核对京麦店铺、申请日、全部状态、稳定的官方总数、连续页和跨页唯一编号。',
+            'completion':'整日覆盖需 whole_day_complete=true。汇报已核验的退款完结趋势；付款批次退货率需要同批付款分母。',
+            'data_status':{
+                'unavailable':'无已核验售后记录或总数，结合错误代码定位阻塞。',
+                'partial_pagination':'当前只核验了部分分页，原因与热点仅限已核验范围。',
+                'official_empty':'已核验整日官方总数为零。',
+                'complete':'已核验申请日全量服务单，付款批次口径仍需单独核验。',
+            },
+        }
+    raise ValueError('未知的分析场景：'+key)
+
+
 def catalog(platform):
     if platform not in ('jd','symc'):raise ValueError('平台必须为jd或symc。')
     native={
@@ -12,7 +40,9 @@ def catalog(platform):
     rows=[{'id':task,'scope':'in_scope','implementation':'shared_workflow',
         'verification':'see_acceptance_receipts','commands':['workflow '+task],
         'data_coverage':'checked_per_run_not_implied_by_implementation'} for task in ('daily','weekly')]
+    rows.append(scenario(platform,'single_product'))
     if platform=='jd':
+        rows.append(scenario(platform,'after_sales'))
         rows.extend([
             {'id':'product_category_analysis','scope':'in_scope','implementation':'registered_native_queries',
              'verification':'live_industry_and_shop_summary_and_trends_verified;realtime_not_integrated','commands':['category-analysis','category-trend']},

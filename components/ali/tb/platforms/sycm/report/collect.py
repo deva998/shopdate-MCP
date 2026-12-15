@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import time
+from math import isfinite
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from typing import Any
@@ -55,8 +56,12 @@ def _r(v: Any, n: int = 4) -> Any:
     return round(v, n) if isinstance(v, float) else v
 
 
+def known(v: Any) -> bool:
+    return type(v) in (int, float) and isfinite(v)
+
+
 def _ratio(a: Any, b: Any) -> float | None:
-    return a / b if isinstance(a, (int, float)) and b else None
+    return a / b if known(a) and known(b) and b != 0 else None
 
 
 def derive(row: dict[str, Any]) -> dict[str, Any]:
@@ -126,16 +131,31 @@ def bench_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def sum_days(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """按日相加（访客、买家没有去重）：单品汇总取不到时的退路，也是网页「结论摘要」整段的数。
-    搜索引导访客有一天没取到，整段就不算（写 None），免得少算。"""
-    total = {k: sum(r.get(k) or 0 for r in rows) for k in ("uv", "pv", "amt", "itm", "byr", "cart", "cartByr", "clt",
-                                                          "newb", "oldb", "rfd", "charge")}
-    for k in ("seUv", "seByr"):
-        total[k] = None if any(r.get(k) is None for r in rows) else sum(r[k] for r in rows)
+def date_coverage(rows: list[dict[str, Any]], start: str, end: str) -> dict[str, Any]:
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    expected = {(first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1)}
+    observed = {row["d"] for row in rows}
+    return {"expected_days": len(expected), "observed_days": len(expected & observed),
+            "missing_dates": sorted(expected - observed),
+            "complete": bool(expected) and expected == observed and len(rows) == len(expected)}
+
+
+def sum_days(rows: list[dict[str, Any]], start: str, end: str) -> dict[str, Any]:
+    """合计需要完整日期和指标。已知部分金额保留为带覆盖天数的小计。"""
+    coverage = date_coverage(rows, start, end)
+    fields = ("uv", "pv", "amt", "itm", "byr", "cart", "cartByr", "clt",
+              "newb", "oldb", "rfd", "charge", "seUv", "seByr")
+    observed = {key: [row[key] for row in rows if known(row.get(key))] for key in fields}
+    total = {key: sum(values) if coverage["complete"] and len(values) == len(rows) else None
+             for key, values in observed.items()}
+    coverage["known_days_by_metric"] = {key: len(values) for key, values in observed.items()}
+    total["coverage"] = coverage
+    total["observed_amount"] = sum(observed["amt"]) if observed["amt"] else None
     total["cv"] = _ratio(total["byr"], total["uv"])
-    total["bounce"] = _ratio(sum((r.get("bounce") or 0) * (r.get("uv") or 0) for r in rows), total["uv"])
-    total["stay"] = _ratio(sum((r.get("stay") or 0) * (r.get("uv") or 0) for r in rows), total["uv"])
+    for key in ("bounce", "stay"):
+        weighted = (sum(row[key] * row["uv"] for row in rows if row["uv"] != 0)
+                    if total["uv"] and all(row["uv"] == 0 or known(row.get(key)) for row in rows) else None)
+        total[key] = _ratio(weighted, total["uv"])
     total["seShare"], total["seCv"] = _ratio(total["seUv"], total["uv"]), _ratio(total["seByr"], total["seUv"])
     total["rfdRate"] = _ratio(total["rfd"], total["amt"])
     return derive(total)
@@ -165,14 +185,21 @@ def fetch_shop_trend(cookies, day: date) -> list[dict[str, Any]]:
 
 
 def fetch_series(fetch, cookies, end: date, start: date) -> list[dict[str, Any]]:
-    """趋势接口一次给 30 天；不够就再往前取一段。只留 start 之后的。"""
-    rows = fetch(cookies, end)
-    while rows and rows[0]["d"] > start.isoformat():
-        earlier = fetch(cookies, date.fromisoformat(rows[0]["d"]) - timedelta(days=1))
-        if not earlier:
+    """按请求截止日分段读取，保留真实日期和缺口。"""
+    observed = {}
+    cursor = end
+    while cursor >= start:
+        page = [row for row in fetch(cookies, cursor) if row["d"] <= cursor.isoformat()]
+        if not page:
             break
-        rows = earlier + rows
-    return [r for r in rows if r["d"] >= start.isoformat()]
+        for row in page:
+            day = row["d"]
+            if start.isoformat() <= day <= end.isoformat():
+                if day in observed and observed[day] != row:
+                    raise TbError(f"趋势日期 {day} 有冲突的重复记录。", stage="整理趋势")
+                observed[day] = row
+        cursor = date.fromisoformat(min(row["d"] for row in page)) - timedelta(days=1)
+    return [observed[day] for day in sorted(observed)]
 
 
 def fetch_bench(cookies, start: date, end: date) -> list[dict[str, Any]]:
@@ -247,7 +274,7 @@ def collect(item_id: str, days: int, end: date, compete: dict[str, Any] | None =
             "item-sale-overview", item_id=item_id, start_date=a.isoformat(), end_date=b.isoformat(), cookies=cookies))
         rows = [r for r in daily if a.isoformat() <= r["d"] <= b.isoformat()]
         halves[name] = ({**overview_row(ov.get("data") or {}), "source": "生意参谋单品汇总（周期内去重）"} if ov
-                        else {**sum_days(rows), "source": "按日相加（访客、买家没有去重）"})
+                        else {**sum_days(rows, a.isoformat(), b.isoformat()), "source": "按日相加（访客、买家没有去重）"})
         tree = _try(errors, f"流量来源（{name}）", lambda: fetch_item_preset(
             "item-flow-source", item_id=item_id, start_date=a.isoformat(), end_date=b.isoformat(), cookies=cookies))
         flow[name] = flow_rows((tree or {}).get("data"))
@@ -277,8 +304,30 @@ def collect(item_id: str, days: int, end: date, compete: dict[str, Any] | None =
     parts = my_path.split(">")
     data["meta"].update({"title": target.get("title") or "", "cate": target.get("cate") or "", "top": target.get("top") or "",
                          "cateName": parts[-1], "topName": parts[0]})
-    data["facts"] = facts(data)
+    refresh_daily_evidence(data)
     return data
+
+
+def refresh_daily_evidence(data: dict[str, Any]) -> None:
+    """旧版文件重放时也按当前口径重算逐日汇总与派生指标。"""
+    periods = data["meta"]["periods"]
+    errors = [entry for entry in data.get("errors", []) if entry.get("part") != "逐日覆盖"]
+    for name, (start, end) in periods.items():
+        rows = [row for row in data["daily"] if start <= row["d"] <= end]
+        summary = sum_days(rows, start, end)
+        if data["halves"][name].get("source", "").startswith("按日相加"):
+            data["halves"][name].update(summary)
+        coverage = summary["coverage"]
+        missing = [key for key in ("amt", "uv", "byr", "rfd")
+                   if coverage["known_days_by_metric"][key] < coverage["expected_days"]]
+        if not coverage["complete"] or missing:
+            labels = "、".join(FIELDS[key] for key in missing)
+            errors.append({"part": "逐日覆盖",
+                           "message": f"{name}取回 {coverage['observed_days']}/{coverage['expected_days']} 天；"
+                                      f"缺失日期：{', '.join(coverage['missing_dates']) or '无'}；"
+                                      f"覆盖不足指标：{labels or '无'}。"})
+    data["errors"] = errors
+    data["facts"] = facts(data)
 
 
 def anomalies(daily: list[dict[str, Any]], limit: int = 10) -> list[dict[str, Any]]:
@@ -338,7 +387,7 @@ def facts(data: dict[str, Any]) -> dict[str, Any]:
     core = [{"指标": label, "对比周期": show(a.get(k), rate), "分析周期": show(b.get(k), rate),
              "变化": change(a.get(k), b.get(k), rate=rate)} for label, k, rate in rows]
     per = data["meta"]["periods"]
-    se = {k: sum_days([r for r in data["daily"] if per[k][0] <= r["d"] <= per[k][1]]) for k in PERIODS}
+    se = {k: sum_days([r for r in data["daily"] if per[k][0] <= r["d"] <= per[k][1]], *per[k]) for k in PERIODS}
     core.append({"指标": "搜索引导访客数", "对比周期": show(se["对比周期"]["seUv"], False), "分析周期": show(se["分析周期"]["seUv"], False),
                  "变化": change(se["对比周期"]["seUv"], se["分析周期"]["seUv"])})
     for label, k in (("搜索引导访客占比", "seShare"), ("搜索引导转化率", "seCv")):
@@ -354,7 +403,7 @@ def facts(data: dict[str, Any]) -> dict[str, Any]:
                      "访客数": change(a.get("uv"), b.get("uv")), "支付转化率": change(a.get("cv"), b.get("cv")),
                      "客单价": change(a.get("aov"), b.get("aov")), "支付金额": change(a.get("amt"), b.get("amt"))},
         "推广花费占支付金额": {k: pct(_ratio(h[k].get("charge"), h[k].get("amt"))) for k in PERIODS},
-        "整段": whole(data["daily"]),
+        "整段": whole(data["daily"], per["对比周期"][0], per["分析周期"][1]),
         "首末对比": first_last(data["daily"]),
         "基线": baseline(data),
     }
@@ -365,7 +414,7 @@ def facts(data: dict[str, Any]) -> dict[str, Any]:
     shop = data.get("shop_daily") or []
     if shop:
         per = data["meta"]["periods"]
-        amt = {k: sum(r.get("amt") or 0 for r in shop if per[k][0] <= r["d"] <= per[k][1]) for k in PERIODS}
+        amt = {k: sum_days([r for r in shop if per[k][0] <= r["d"] <= per[k][1]], *per[k])["amt"] for k in PERIODS}
         out["店铺"] = {"店铺支付金额变化": change(amt["对比周期"], amt["分析周期"]),
                      "本品占店铺支付金额": {k: pct(_ratio(h[k].get("amt"), amt[k])) for k in PERIODS}}
     out["同店位置"] = bench_position(data["bench"], data["meta"]["item_id"], days)
@@ -379,10 +428,12 @@ def facts(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def whole(daily: list[dict[str, Any]]) -> dict[str, Any]:
+def whole(daily: list[dict[str, Any]], start: str, end: str) -> dict[str, Any]:
     """两个周期连起来的整段（网页「结论摘要」的数）：按日相加，访客、买家没有去重。"""
-    t = sum_days(daily)
-    return {"日期": f"{daily[0]['d']} ~ {daily[-1]['d']}（{len(daily)} 天）", "说明": "两个周期连起来按日相加，访客、买家没有去重",
+    t = sum_days(daily, start, end)
+    return {"日期": f"{start} ~ {end}", "说明": "两个周期连起来按日相加，访客、买家没有去重",
+            "取回天数": t["coverage"]["observed_days"], "应有天数": t["coverage"]["expected_days"],
+            "已知支付金额小计": t["observed_amount"], "已知支付金额天数": t["coverage"]["known_days_by_metric"]["amt"],
             "支付转化率": pct(t["cv"]), "加购率": pct(t["cartRate"]), "搜索引导访客占比": pct(t["seShare"]),
             "搜索引导转化率": pct(t["seCv"]), "退款率": pct(t["rfdRate"]), "详情页跳出率": pct(t["bounce"]),
             "平均停留时长（秒）": None if t["stay"] is None else round(t["stay"], 1)}
@@ -416,8 +467,8 @@ def baseline(data: dict[str, Any]) -> dict[str, Any]:
     b = data["halves"]["分析周期"]
     days = data["meta"]["days"]
     a0, a1 = data["meta"]["periods"]["分析周期"]
-    se = sum_days([r for r in data["daily"] if a0 <= r["d"] <= a1])["seUv"]
-    return {"日均访客": _r((b.get("uv") or 0) / days, 2), "日均支付金额": _r((b.get("amt") or 0) / days, 2),
+    se = sum_days([r for r in data["daily"] if a0 <= r["d"] <= a1], a0, a1)["seUv"]
+    return {"日均访客": _r(_ratio(b.get("uv"), days), 2), "日均支付金额": _r(_ratio(b.get("amt"), days), 2),
             "支付转化率": b.get("cv"), "客单价": b.get("aov"), "加购率": b.get("cartRate"), "详情页跳出率": b.get("bounce"),
             "日均搜索引导访客": None if se is None else _r(se / days, 2)}
 

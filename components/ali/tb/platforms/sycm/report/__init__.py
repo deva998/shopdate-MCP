@@ -63,7 +63,11 @@ def cmd_item_report(args: argparse.Namespace) -> None:
         return
     if args.analysis:
         from .render import write_html
-        print(f"报告已生成：{write_html(args.analysis, args.data, mask=args.mask)}")
+        report = write_html(args.analysis, args.data, mask=args.mask)
+        print(f"报告已生成：{report}")
+        if args.mask:
+            print(f"对外分享目录：{report.parent}（网页及 Excel）")
+            print(f"内部对照：{report.parents[2] / 'private' / (report.parent.name + '.mapping.txt')}")
         return
     from ..cli import load_taobao_cookies
     from ..item import resolve_item_id

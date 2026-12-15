@@ -13,6 +13,12 @@ from .product_downloads import export_prefix
 ROOT=Path(__file__).resolve().parents[3]
 
 
+class JDQueryError(ValueError):
+    def __init__(self, message, code=None):
+        self.code=code if isinstance(code,str) and re.fullmatch(r'[a-z][a-z_]{0,63}',code) else None
+        super().__init__(f'[{self.code}] {message}' if self.code else message)
+
+
 def request_headers(path,*,timestamp=None,request_id=None):
     timestamp=int(time.time()*1000) if timestamp is None else timestamp
     request_id=str(uuid.uuid4()) if request_id is None else request_id
@@ -197,7 +203,7 @@ class APIClient:
             # DSM documents 601 as a backend business timeout. Inventory is a
             # fixed pure read; retry exactly once, never auth/control errors.
             if attempt==0 and key=='inventory-sku' and str(error).startswith('库存请求失败：未取得库存列表：code=601；'):continue
-            raise ValueError(str(error))
+            raise JDQueryError(str(error),result.get('error_code'))
         verify_identity(self.identity,result.get('identity'))
         if result.get('source')!='registered-api' or result.get('transport')!='registered-api' or result.get('status')!=200:
             raise ValueError(f"接口响应来源或状态不符：source={result.get('source')!r}, transport={result.get('transport')!r}, status={result.get('status')!r}, fields={sorted(result)}")
