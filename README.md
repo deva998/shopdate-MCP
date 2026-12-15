@@ -1,91 +1,137 @@
-# 京东商智 生意参谋 shopdate MCP
+<div align="center">
 
-京东商智、生意参谋、万相台、生意经只读数据 MCP 工具集。通过本机 Chrome 数据桥，在本人已登录、已授权的后台读取数据，为 AI 助手提供经营分析入口。包含业务源码、Windows/macOS 安装脚本及多客户端 MCP 配置。
+# shopdate-MCP
 
+**让 AI 直接读懂你的京东商智、生意参谋、万相台与生意经**
 
-## 使用须知
+[![Release](https://img.shields.io/github/v/release/deva998/shopdate-MCP?style=flat-square&color=0ea5e9)](https://github.com/deva998/shopdate-MCP/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981?style=flat-square)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square)](https://www.python.org/)
+[![Chrome](https://img.shields.io/badge/Chrome-116+-f59e0b?style=flat-square)](https://www.google.com/chrome/)
 
-- 仅读取本人有权限的店铺数据，不提供下单、改价、广告关停等业务写操作。
-- 取数只调用对应的 shopdate MCP，不使用 Computer Use；接口缺失就列为缺口，不改用其他通道补取。
-- 需要64位 Python 3.11+、Chrome 116+；浏览器后台登录和验证码由用户处理。
-- 提供正式版安装包；Windows安装及协议已验证，Mac实机、部分客户端对话调用尚未验证，见[兼容性与验证范围](docs/VALIDATION.md)。
+面向电商运营与数据分析的**本地只读 MCP 工具集 + 多维诊断 Skill**。  
+通过本机 Chrome 数据桥复用本人已登录后台，一句话让 AI 完成取数、精确归因与商业诊断报告。
 
-## 安装
+[3 分钟极速上手](#-3-分钟极速上手) · [能直接怎么问 AI](#-你能直接这样问-ai) · [工作原理](#-工作原理) · [完整功能清单](功能清单.md)
 
-需要 **64 位 Python 3.11+、Chrome 116+**，以及支持本地 MCP 的 AI 客户端。安装方式二选一即可。
+</div>
 
-### 方式一：在 Agent 中用一句话安装
+---
 
-将下面这段话发送给具有本地终端权限的 Agent：
+## ✨ 为什么用 shopdate-MCP？
 
-> 请从 https://github.com/deva998/shopdate-MCP/releases/latest 下载最新正式版 ZIP，校验同名 SHA256 文件后解压，按 AGENT_INSTALL.md 安装 MCP 与内置 shopdate-analysis Skill 并接入当前客户端，保留其他 MCP 配置；检查两个服务能否启动和调用，提示我完成插件加载、后台登录及客户端授权，最后说明是否安装成功，有问题时给出具体错误。
+- **四大电商后台一站直连**：同时覆盖 **京东商智**（`shopdate-jd`）与 **生意参谋 / 万相台 / 生意经**（`shopdate-symc`）。
+- **自然语言即分析**：内置 [`shopdate-analysis`](skills/shopdate-analysis/) 多维经营诊断 Skill 与本机精确计算脚本，无需记任何命令。
+- **纯只读 · 数据不出本机**：复用本人 Chrome 登录态，绝不提供下单、改价、关停广告等写操作；原始数据全程留在本地处理。
+- **全主流 AI 客户端开箱即用**：提供一键安装脚本与多客户端配置，支持 Antigravity、Claude Code / Desktop、Cursor、Codex、TRAE、WorkBuddy。
 
-按照 Agent 提示完成 Chrome 插件加载、后台登录和 MCP 信任授权即可。如果 Agent 无法执行本地安装，改用下面的手动方式。[Agent 安装说明](AGENT_INSTALL.md)
+---
 
-### 方式二：手动安装
+## 💬 你能直接这样问 AI
 
-#### 1. 下载项目
+装好后无需记忆任何参数或命令名，像和资深运营对话一样直接提问即可：
 
-下载[最新正式版 v1.3.5 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.5/shopdate-MCP-v1.3.5.zip)及[SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.5/shopdate-MCP-v1.3.5.zip.sha256)，放在同一目录。Windows 运行下列命令，将 Hash 与校验文件第一列对照；Mac 可直接校验：
+| 业务场景 | 直接对 AI 说 |
+| :--- | :--- |
+| **每日经营体检** | `京东日体检` / `帮我看下天猫昨日销售表现，从流量-转化-客单多维归因` |
+| **今日实时盘中快报** | `看下京东今日实时销售` / `天猫今天卖得怎么样，盘中诊断一下` |
+| **万相台投放诊断** | `结合昨天销售，诊断下天猫万相台投放 ROI，该加预算还是控费？` |
+| **行业大盘与品类对标** | `对比行业大盘，看看昨天哪些品类跑赢了、哪些在拖后腿？` |
+| **售后退款与风控排查** | `排查昨天退款为什么飙升，定位高风险商品` |
+| **人群与会员资产分析** | `看下店铺人群资产和会员转化情况，核心短板在哪里？` |
 
-```powershell
-Get-FileHash .\shopdate-MCP-v1.3.5.zip -Algorithm SHA256
-Get-Content .\shopdate-MCP-v1.3.5.zip.sha256
+---
+
+## 🔄 工作原理
+
+```mermaid
+flowchart LR
+    A("💬 自然语言提问<br/>AI + shopdate-analysis") --> B("📦 本地只读 MCP<br/>shopdate-jd · shopdate-symc")
+    B --> C("🌐 Chrome 数据桥<br/>同一扩展 · 复用登录态")
+    C --> D1("🏪 京东商智<br/>店铺 · 流量 · 行业")
+    C --> D2("🏪 阿里后台<br/>生意参谋 · 万相台 · 生意经")
+    D1 --> E("📊 本机归因与报告<br/>数据不出本机 · 缺失不补零")
+    D2 --> E
+
+    classDef primary fill:#F8FAFC,stroke:#64748B,stroke-width:1.5px,color:#0F172A
+    classDef accent fill:#EFF6FF,stroke:#3B82F6,stroke-width:1.5px,color:#1E3A8A
+    classDef output fill:#ECFDF5,stroke:#10B981,stroke-width:1.8px,color:#065F46
+
+    class A,B,C accent
+    class D1,D2 primary
+    class E output
 ```
 
-```sh
-shasum -a 256 -c shopdate-MCP-v1.3.5.zip.sha256
-```
+**安全与数据口径原则：**
+- **严格只读、不绕风控**：不使用 Computer Use 模拟点击；遇到验证码或风控立即停止，由用户本人处理后再查询。
+- **口径严谨、绝不编造**：接口缺失时明确标注缺口，不补零、不跨口径混算、不用本店类目替代行业排名。
+- **环境要求**：64 位 Python 3.11+、Chrome 116+（Windows 已完整实测；macOS 及部分客户端兼容性见 [验证说明](docs/VALIDATION.md)）。
 
-校验一致后解压。也可直接克隆仓库：
+---
+
+## 🚀 3 分钟极速上手
+
+### 方式一：一句话让 AI Agent 自动安装（推荐）
+
+将下面这段话直接发给具备本地终端权限的 AI Agent（如 Antigravity / Claude Code / Codex / Cursor）：
+
+> 请从 https://github.com/deva998/shopdate-MCP/releases/latest 下载最新正式版 ZIP，校验同名 SHA256 文件后解压，按 `AGENT_INSTALL.md` 安装 MCP 与内置 `shopdate-analysis` Skill 并接入当前客户端（保留我原有的其他 MCP 配置）；检查两个服务能否启动和调用，提示我完成插件加载、后台登录及客户端授权，最后汇报安装结果。
+
+按 Agent 引导完成 **Chrome 加载插件 → 登录店铺后台 → 客户端授权** 即可开始使用（详见 [Agent 安装说明](AGENT_INSTALL.md)）。
+
+<details>
+<summary><b>方式二：手动安装（展开查看 Windows / macOS 完整步骤）</b></summary>
+
+#### 1. 获取项目
+推荐下载 [最新正式版 v1.3.5 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.5/shopdate-MCP-v1.3.5.zip)（附 [SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.5/shopdate-MCP-v1.3.5.zip.sha256)），或直接克隆仓库：
 
 ```sh
 git clone https://github.com/deva998/shopdate-MCP.git
 cd shopdate-MCP
 ```
 
-后续命令都在项目目录中执行。
+<details>
+<summary>可选：SHA256 校验命令</summary>
+
+```powershell
+# Windows PowerShell（核对 Hash 与 .sha256 第一列一致）
+Get-FileHash .\shopdate-MCP-v1.3.5.zip -Algorithm SHA256
+Get-Content .\shopdate-MCP-v1.3.5.zip.sha256
+```
+
+```sh
+# macOS
+shasum -a 256 -c shopdate-MCP-v1.3.5.zip.sha256
+```
+
+</details>
 
 #### 2. 运行安装脚本
 
-**Windows PowerShell：**
-
 ```powershell
+# Windows PowerShell（如网络慢可在末尾加 -IndexUrl https://pypi.tuna.tsinghua.edu.cn/simple）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-**macOS：**
-
 ```sh
+# macOS（如网络慢可在末尾加 --index-url https://pypi.tuna.tsinghua.edu.cn/simple）
 sh ./install.sh
 ```
 
-安装完成后会输出：
+脚本会输出 `CHROME_EXTENSION`（插件目录）、`MCP_CONFIG_EXPORT`（各客户端配置目录）和 `ANALYSIS_SKILL_SOURCE`（分析 Skill 源目录）。
 
-- `MCP_CONFIG_EXPORT`：AI 客户端配置目录。
-- `CHROME_EXTENSION`：Chrome 插件目录。
-- `ANALYSIS_SKILL_SOURCE`：随包提供的分析 Skill 源目录，按客户端支持的路径安装并验证加载。
+#### 3. 加载 Chrome 数据桥并登录后台
+1. 打开 `chrome://extensions`，开启右上角**开发者模式**。
+2. 点击**加载已解压的扩展程序**，选择 `CHROME_EXTENSION` 目录（请勿移动或删除该目录）。
+3. 在同一 Chrome 中登录需要使用的京东商智、生意参谋或万相台后台。
 
-若官方源下载缓慢、长时间解析依赖或超时，可在 Windows 命令末尾追加 `-IndexUrl https://pypi.tuna.tsinghua.edu.cn/simple`；macOS 追加 `--index-url https://pypi.tuna.tsinghua.edu.cn/simple`。
+> v1.3.5 配套 **0.9.71** 数据桥（支持生意经并修复京东商品维度切换）。升级指南见 [extension/README.md](extension/README.md)。
 
-#### 3. 加载插件并登录后台
+#### 4. 合并配置到 AI 客户端
+在 `MCP_CONFIG_EXPORT` 中找到对应客户端配置并合并（保留原有其他服务），完成后重启或刷新 MCP：
 
-1. 在 Chrome 打开 `chrome://extensions`，开启开发者模式。
-2. 点击“加载已解压的扩展程序”，选择 `CHROME_EXTENSION` 输出的目录。
-3. 保持插件启用，在同一 Chrome 登录需要使用的京东商智、生意参谋或万相台后台。
-
-Windows 和 Mac 均按上述方式加载本包数据桥。不要移动或删除已加载的插件目录。
-
-共用插件位于根目录 `extension/`。v1.3.5 ZIP 配套 **0.9.71** 数据桥，支持生意经并修复京东商品维度切换。升级时保留现有加载路径，在原目录更新插件文件后到 Chrome 重新加载，保留账号存档。详见[升级说明](extension/README.md)。
-
-遇到平台安全验证或访问限制时，本次任务会停止。请按官方页面提示处理，再手动发起查询。京东工具建议明确指定 `store`。部分常用命令可自动绑定已核验的唯一店铺，多店铺时须显式选择。
-
-#### 4. 接入 AI 客户端
-
-在 `MCP_CONFIG_EXPORT` 目录中，选择对应客户端的配置，合并到客户端 MCP 设置中：
-
-| 客户端 | 配置位置 |
-|---|---|
+| 客户端 | 配置文件路径 |
+| :--- | :--- |
 | Codex | `codex/config.toml` |
 | Claude Code | `claude-code/.mcp.json` |
 | Claude Desktop | `claude-desktop/mcp.json` |
@@ -93,101 +139,86 @@ Windows 和 Mac 均按上述方式加载本包数据桥。不要移动或删除�
 | TRAE | `trae/mcp.json` |
 | WorkBuddy | `workbuddy/` 下两个服务分别导入 |
 
-保留其他已有服务，完成后刷新 MCP 或重启客户端，并按提示授权。接着完成下方“检查是否安装成功”。
+</details>
 
-Windows 全新在线安装（HTTPS镜像）及生成配置的MCP调用已复测，见[验证记录](docs/WINDOWS_INSTALL_VERIFICATION.md)。Mac实机和部分客户端对话调用仍待验证，见[兼容性范围](docs/VALIDATION.md)。
+### 单独安装分析 Skill（可选）
 
-## 功能
-
-| 场景 | 提供的作用 |
-|---|---|
-| 京东商智 | 店铺概况、商品、库存、交易退款及行业等查询入口，平台参数jd |
-| 生意参谋 | 本店商品、交易退款、营销、客户／内容／服务，以及部分市场榜单、趋势与竞品查询，平台参数sycm |
-| 万相台 | 计划、活动及广告报表等查询与复盘入口，平台参数alimama |
-| 日常分析 | 通过guide和workflow_catalog查看日检、复盘、诊断等方法及实现状态 |
-| 数据核验 | 核对店铺身份、统计日期、字段口径、分页与质量标记；缺失不补零、不用其他指标替代 |
-
-[查看完整功能清单：京东 / 阿里](功能清单.md)。市场接口为部分接入；权限、日期、筛选和分页覆盖以实际返回为准，不能用本店类目销售替代行业排名。
-
-## 业务流程
-
-![京东商智与阿里业务数据分析流程图](docs/images/business-workflow.png)
-
-[查看 Mermaid 源码](docs/diagrams/business-workflow.mmd)（维护流程时请同步更新 PNG）。
-
-图中展示已登记接口的处理路径；不是完整平台功能覆盖承诺，跨平台对比须先核对可比口径。环境检查、账号授权、接口实现、实际取数和数据完整性分别验收。接口缺失时不切换Computer Use或其他取数通道；风控发生后停止重试，用户完成验证后才可重新查询。
-
-## 检查是否安装成功
-
-无论使用哪种安装方式，完成后都可以对 Agent 说：
-
-> 请检查 shopdate-jd 和 shopdate-symc 是否可调用，先调用 commands，再通过对应 MCP 的 doctor 检查数据桥和后台登录；分别报告成功或具体错误，不查询经营报表。
-
-两个服务能返回帮助，需要使用的平台数据桥及登录检查正常，即完成基本安装，可以开始使用。
-
-如果客户端还未接通，可先在项目目录检查本地服务：
-
-**Windows：**
-
-```powershell
-.\.venv\Scripts\python.exe -B scripts/check_mcp.py
-```
-
-**macOS：**
-
-```sh
-./.venv/bin/python -B scripts/check_mcp.py
-```
-
-输出 `"status": "passed"` 表示本地 MCP 服务正常，接下来重点检查客户端配置；这不代表所有业务接口都已取数成功。
-
-## 内置分析 Skill（多维经营诊断）
-
-本仓库在 `skills/shopdate-analysis/` 内置了与 `shopdate-jd` / `shopdate-symc` 深度配套的**多维经营诊断 Skill**（包含本机计算脚本，支持全店复盘、专项诊断和盘中快报）。
-
-**一键安装 Skill（支持 Antigravity / Claude Code / Cursor / Codex 等）：**
+如果已配置好 MCP，可一行命令全局安装配套的 `shopdate-analysis` 诊断技能（支持 Antigravity / Claude Code / Cursor / Codex 等）：
 
 ```sh
 npx skills add deva998/shopdate-MCP -g
 ```
 
-也可将 `ANALYSIS_SKILL_SOURCE` 对应目录按客户端说明安装。MCP 启动检查只覆盖服务，Skill 需在客户端另行确认加载。详见 [安装验收](AGENT_INSTALL.md#3-检查是否可用)。
+也可将 `ANALYSIS_SKILL_SOURCE` 目录按客户端说明安装（MCP 启动检查只覆盖服务，Skill 需在客户端另行确认加载，详见 [安装验收](AGENT_INSTALL.md#3-检查是否可用)）。
 
-**日常使用无需记任何命令名，直接自然提问即可自动触发：**
+### 验证是否安装成功
 
-| 业务场景 | 直接对 AI 说这句话 |
-| --- | --- |
-| **日体检 / 昨日多维分析** | `京东日体检` / `天猫日体检` / `帮我看下京东昨日销售情况如何，从多维角度分析` |
-| **今日实时盘中快报** | `看下京东今日实时销售` / `天猫今天卖得怎么样，盘中诊断一下` |
-| **万相台投放诊断（天猫）** | `结合昨天销售，帮我诊断下天猫万相台投放 ROI，该加预算还是控费？` |
-| **行业大盘与品类对标** | `对比行业大盘，看看昨天哪些品类跑赢了、哪些拖后腿？` |
-| **售后退款与风控排查** | `排查一下昨天退款为什么这么高，有哪些高风险商品？` |
-| **人群与会员资产分析** | `看下店铺人群资产和会员转化情况，短板在哪里？` |
+对 AI 发送这句话进行自检：
 
-## 常见问题
+> 请检查 `shopdate-jd` 和 `shopdate-symc` 是否可调用，先调用 `commands`，再通过 `doctor` 检查数据桥和后台登录状态，分别汇报结果，不查询经营报表。
 
-| 问题 | 处理方法 |
-|---|---|
-| 找不到 Python | 安装64位 Python 3.11+，重新打开终端 |
-| 依赖下载失败 | 使用上面的 HTTPS 镜像参数重试 |
-| 客户端看不到工具 | 核对配置路径，刷新服务或重启客户端 |
-| 数据桥无法连接 | 保持 Chrome 运行，确认插件启用、目录未移动 |
-| 提示未登录或安全验证 | 在本人 Chrome 中手动完成登录或验证 |
+<details>
+<summary>客户端未识别时：本地命令行自检</summary>
 
-## 仓库文件
+```powershell
+# Windows
+.\.venv\Scripts\python.exe -B scripts/check_mcp.py
+```
 
-普通使用者看本页、[功能清单](功能清单.md)和[Agent安装教程](AGENT_INSTALL.md)即可。安装脚本、源码、依赖和LICENSE需保留；更新记录、兼容性与来源说明已收进docs。[各文件用途](docs/仓库文件说明.md)
+```sh
+# macOS
+./.venv/bin/python -B scripts/check_mcp.py
+```
 
-## 开发与反馈
+输出 `"status": "passed"` 说明本地 MCP 正常，只需排查客户端配置路径。
 
-有想法、有需求，欢迎私信交流。想要帮你装好、按你的需求定制，也可以直接问。
+</details>
 
--邮箱：vikk328327@gmail.com
+---
 
--X：@Amber0880
+## 📦 核心能力一览
 
-如果这个工具帮到了你，欢迎给个 ⭐️。
+| 模块 | 覆盖能力 | 平台参数 |
+| :--- | :--- | :--- |
+| **京东商智** | 店铺概况、实时盘中、流量渠道、商品/库存、交易退款、行业大盘 | `jd` |
+| **生意参谋 & 生意经** | 店铺核心看板、流量来源、品类/商品排行、交易退款、人群会员、部分市场榜单与竞品 | `sycm` |
+| **万相台无界** | 推广总览、场景/计划/活动报表、投放 ROI 诊断与复盘 | `alimama` |
+| **诊断与数据核验** | 内置 `guide` / `workflow_catalog` 方法论，自动校验店铺身份、统计周期与数据完整性 | 通用 |
 
-## 协议与来源
+👉 查看全部已接入接口：[完整功能清单（京东 / 阿里）](功能清单.md)
 
-[MIT许可证](LICENSE)。本项目包含本地定制，功能和安装方式以本仓库说明为准。用于查询本人有权限的后台数据，请遵守平台规则。
+---
+
+## ❓ 常见问题
+
+| 问题 | 解决方式 |
+| :--- | :--- |
+| **找不到 Python** | 安装 64 位 Python 3.11+ 并重开终端 |
+| **依赖安装超时** | 追加清华镜像参数（见上方手动安装第 2 步） |
+| **客户端看不到工具** | 核对 MCP 配置路径，刷新服务或重启客户端 |
+| **数据桥连不上** | 保持 Chrome 运行，确认扩展已启用且目录未被移动 |
+| **提示未登录或安全验证** | 在本人 Chrome 后台手动完成登录/验证后重新发起查询 |
+
+---
+
+## 📚 更多文档
+
+- [完整功能清单](功能清单.md) · [Agent 安装指南](AGENT_INSTALL.md) · [仓库文件说明](docs/仓库文件说明.md)
+- [兼容性与验证范围](docs/VALIDATION.md) · [Windows 安装实测记录](docs/WINDOWS_INSTALL_VERIFICATION.md) · [更新日志](docs/CHANGELOG.md)
+
+---
+
+## 🤝 交流与支持
+
+有想法、定制需求或安装问题，欢迎随时联系交流：
+
+- **Email**：vikk328327@gmail.com
+- **X (Twitter)**：[@Amber0880](https://x.com/Amber0880)
+
+如果这个项目帮你省下了每天拉表、做复盘的时间，欢迎点一个 ⭐️ **Star** 或 **Fork** 支持一下！
+
+---
+
+## 📄 License
+
+基于 [MIT License](LICENSE) 开源。请仅用于查询本人拥有合法权限的店铺后台数据，并严格遵守各平台服务协议。

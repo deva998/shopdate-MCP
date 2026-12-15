@@ -1,19 +1,15 @@
-flowchart TD
-    A("用户提出分析需求") --> B("AI 判断平台、店铺、日期和任务")
-    B --> C("shopdate-jd<br/>京东业务 MCP")
-    B --> D("shopdate-symc<br/>阿里业务 MCP")
-    subgraph BRIDGE["shopdate-cli 数据桥 · 同一个 Chrome 插件"]
-        E("京东通信通道")
-        F("阿里通信通道")
-    end
-    C --> E
-    D --> F
-    E --> G("京东商智<br/>已登记的查询接口")
-    F --> H("生意参谋 / 天猫店铺<br/>万相台广告模块")
-    G --> I("京东数据校验与计算")
-    H --> J("阿里数据校验与计算")
-    I --> K("AI 生成分析结论<br/>按已核验口径输出报告")
-    J --> K
-    classDef nodeStyle fill:#f4f4f4,stroke:#dddddd,color:#333333;
-    class A,B,C,D,E,F,G,H,I,J,K nodeStyle;
-    style BRIDGE fill:#ffffff,stroke:#eeeeee,color:#333333
+flowchart LR
+    A("💬 自然语言提问<br/>AI + shopdate-analysis") --> B("📦 本地只读 MCP<br/>shopdate-jd · shopdate-symc")
+    B --> C("🌐 Chrome 数据桥<br/>同一扩展 · 复用登录态")
+    C --> D1("🏪 京东商智<br/>店铺 · 流量 · 行业")
+    C --> D2("🏪 阿里后台<br/>生意参谋 · 万相台 · 生意经")
+    D1 --> E("📊 本机归因与报告<br/>数据不出本机 · 缺失不补零")
+    D2 --> E
+
+    classDef primary fill:#F8FAFC,stroke:#64748B,stroke-width:1.5px,color:#0F172A
+    classDef accent fill:#EFF6FF,stroke:#3B82F6,stroke-width:1.5px,color:#1E3A8A
+    classDef output fill:#ECFDF5,stroke:#10B981,stroke-width:1.8px,color:#065F46
+
+    class A,B,C accent
+    class D1,D2 primary
+    class E output
