@@ -46,6 +46,25 @@ class JDDataStatusTests(unittest.TestCase):
         self.assertEqual(report['error_code'], 'response_timeout')
         self.assertFalse(report['whole_day_complete'])
 
+    def test_incremental_page_validation_stops_at_first_duplicate(self):
+        from tb.platforms.jd import api_client
+        pages = [dict(date=DAY,page=n,page_size=100,official_total=201,page_records_complete=True,
+                      report_path=str(n),orders=[{'service_id':str(i)} for i in range(100)])
+                 for n in (1,2)]
+        progress=[]
+        with tempfile.TemporaryDirectory() as root, patch.object(after_sales,'ROOT',Path(root)), \
+                patch.object(api_client,'APIClient'), patch.object(after_sales,'collect',side_effect=pages) as fetch, \
+                patch.object(after_sales,'aggregate',wraps=after_sales.aggregate) as compute:
+            result=after_sales.collect_all(DAY,STORE,progress=progress.append)
+        self.assertEqual(fetch.call_count,2)
+        self.assertEqual(compute.call_count,1)
+        self.assertEqual(len(progress),1)
+        self.assertEqual(progress[0]['verified_services'],100)
+        self.assertFalse(progress[0]['whole_day_complete'])
+        self.assertFalse(result['whole_day_complete'])
+        self.assertEqual(result['error_code'],'pagination_failed')
+        self.assertEqual(result['missing_services'],101)
+
     def test_product_zero_count_and_missing_count_are_distinct(self):
         for dimension in ('sku', 'spu'):
             sample = {
@@ -109,6 +128,22 @@ class JobAndEvidenceTests(unittest.TestCase):
             self.assertEqual(replacement['status'], 'queued')
             self.assertNotEqual(replacement['job_id'], job_id)
             spawn.assert_called_once()
+
+    def test_failed_page_is_not_a_complete_job(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(report_jobs,'folder',return_value=Path(directory)):
+            job_id='b'*32
+            path=Path(directory)/(job_id+'.json')
+            record=dict(job_id=job_id,status='queued',date=DAY,store_key=STORE,command='after-sales-list')
+            report_jobs.write_json(path,record)
+            failed=after_sales.aggregate([],DAY,STORE,'timeout',error_code='page_execution_failed')
+            with patch.object(after_sales,'collect_all',return_value=failed), \
+                    patch('tb.platforms.jd.power.SystemAwake') as awake:
+                awake.return_value.__enter__.return_value={}
+                report_jobs.run_locked(job_id,DAY,STORE,'after-sales-list',None,1)
+            outcome=json.loads(path.read_text(encoding='utf8'))
+            self.assertEqual(outcome['status'],'failed')
+            self.assertEqual(outcome['error_code'],'page_execution_failed')
+            self.assertIsNone(outcome['report']['official_total'])
 
     def test_repeated_product_report_preserves_each_response(self):
         request = {'proType': 'sku', 'realtime': False, 'dateType': 'day', 'interval': 'DAY',

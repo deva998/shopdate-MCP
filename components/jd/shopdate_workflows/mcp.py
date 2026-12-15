@@ -1,7 +1,11 @@
 """Extend each existing service in its own process; never edit upstream SYCM."""
 from pathlib import Path
 import sys
+import asyncio
+import json
 from .metrics import window
+from .reuse import check_missing_fields
+from .concurrent_reads import ConcurrentReads
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -9,11 +13,13 @@ ROOT=Path(__file__).resolve().parents[1]
 def install(platform):
     from tb import mcp_server as upstream
     from mcp.types import ToolAnnotations
+    from mcp.server.mcpserver import Context
     from mcp.server.mcpserver.exceptions import ToolError
     original=upstream.build
 
     def build():
         from .catalog import catalog,scenario
+        reads = ConcurrentReads()
         server=original(item_scenario=scenario(platform,'single_product')) if platform=='symc' else original()
 
         if platform == 'symc':
@@ -51,16 +57,34 @@ def install(platform):
 
         @server.tool(description=(f'{platform}只读工作流。task=daily或weekly；symc另支持ad-review：无证据则新取数，evidence_path为离线重放，'
             'date为北京时间完整历史日，store必须为对应精确store_key。'
+            + ('天猫仅需销售变化时优先 task=sales，一次返回当日对前日和最近七日对前七日归因，缺失或非正值改用完整概况。'
+               '天猫 task=item-traffic 加 item_id 联查单商品和来源首屏。两项均只接受新查询，不用于补齐完整概况。'
+               if platform=='symc' else '') +
+            '基础概况返回金额变化的访客、转化率、客单价三因素分解，周比较按日加总，缺失或非正值不分解。'
             '统一日期身份校验、七日基线/两周加权比较与JSON/Markdown证据；'
             '广告复盘固定计算渠道、官方类目、SOB、广告费率，保留分页和身份缺口。'
+            '跨平台请同时发起独立调用，先展示已返回模块的范围和缺口；同店重叠日期的基础任务可复用正在执行的概况。'
             '基础任务可用resume_path显式复用已核验日期；refresh=true重新取完整窗口。'
+            '续跑时可给 retry_missing 传 quality.missing_by_field 中的字段码列表，缺失日期整日重取一次，仍缺失则保留缺口。'
             '广告新取渠道/商品/计划和销售，按category_limit分批匹配官方类目，未完成返回next_call。'
             '基础日报不自动采集商品、来源、订单、库存明细，不代替经营原因判断。'),
             annotations=ToolAnnotations(read_only_hint=True,destructive_hint=False,open_world_hint=True))
         async def workflow(task:str,date:str,store:str,evidence_path:str='',resume_path:str='',refresh:bool=False,
-                           category_evidence_path:str='',category_limit:int=20)->str:
+                           category_evidence_path:str='',category_limit:int=20,retry_missing:list[str]|None=None,item_id:str='',ctx:Context=None)->str:
             try:
-                if task=='ad-review':
+                if retry_missing:
+                    if task=='ad-review' or not resume_path or refresh or evidence_path:
+                        raise ValueError('指标补查只支持提供 resume_path 的基础日报或周报。')
+                    check_missing_fields(platform,retry_missing)
+                if item_id and task!='item-traffic':
+                    raise ValueError('仅商品来源联查可传商品 ID。')
+                if task in ('sales','item-traffic'):
+                    window(platform,store,date,'weekly')
+                    if platform!='symc' or any((resume_path,evidence_path,category_evidence_path,refresh)):
+                        raise ValueError('仅支持天猫独立只读查询。')
+                    if task=='item-traffic' and not (item_id.isascii() and item_id.isdigit()):
+                        raise ValueError('需要数字商品 ID。')
+                elif task=='ad-review':
                     if platform!='symc':raise ValueError('京东广告暂缓接入，不能运行ad-review。')
                     window(platform,store,date,'daily')
                     if evidence_path and (resume_path or refresh or category_evidence_path):raise ValueError('广告重放不能与新取数参数混用。')
@@ -73,12 +97,88 @@ def install(platform):
                 raise ToolError(str(error)) from error
             argv=[sys.executable,str(ROOT/'shopdate_cli.py'),platform,'workflow',task,
                   '--date',date,'--store',store]
+            if item_id:argv+=['--item-id',item_id]
             if evidence_path:argv+=['--evidence',evidence_path]
             if resume_path:argv+=['--resume',resume_path]
+            for field in dict.fromkeys(retry_missing or []):argv+=['--retry-missing',field]
             if refresh:argv+=['--refresh']
             if category_evidence_path:argv+=['--category-evidence',category_evidence_path]
             if task=='ad-review':argv+=['--category-limit',str(category_limit)]
-            code,out,err=await upstream.execute(argv,timeout=480)
+            async def progress(step, message):
+                if ctx is None:
+                    return
+                try:
+                    await ctx.report_progress(step, 2, f'{platform} {task} · {message}')
+                except (ValueError, OSError):
+                    # Direct in-process calls can lack a notification channel.
+                    pass
+
+            async def overlap(command, timeout):
+                dates = set(window(platform,store,date,task))
+                candidates = []
+                for other, pending in reads.predecessors(command, timeout=timeout):
+                    if (len(other)!=9 or other[:4]!=tuple(command[:4]) or other[4] not in ('daily','weekly')
+                            or other[8]!=store):
+                        continue
+                    covered = dates.intersection(window(platform,store,other[6],other[4]))
+                    if covered:
+                        candidates.append((covered,other,pending))
+
+                async def join(other, pending):
+                    if pending.done():
+                        return pending.result()
+                    return await reads.run(upstream.execute, list(other), timeout=timeout)
+
+                selected = []
+                for covered,other,pending in sorted(candidates,key=lambda x:-len(x[0])):
+                    if dates.intersection(covered):
+                        selected.append((other,pending))
+                        dates -= covered
+                if selected:
+                    results = await asyncio.gather(*(join(*pair) for pair in selected))
+                    for (other,_),(code,raw,error) in zip(selected,results):
+                        if code:
+                            return code, '', '关联取数失败，未重复请求。' + error
+                        prior = json.loads(raw)
+                        if (prior.get('platform'),prior.get('store_key'),prior.get('date'),
+                            prior.get('workflow')) != (platform,store,other[6],other[4]):
+                            raise ToolError('关联数据的店铺、日期或任务不符，已停止共享。')
+                        if prior.get('status')=='ok':
+                            command = [*command,'--resume',prior['evidence']['path']]
+                return await upstream.execute(command,timeout=timeout)
+
+            await progress(0, '已校验店铺参数和日期')
+            if evidence_path:
+                await progress(1, '正在校验本地证据并重算，无需等待数据桥')
+                # Replay never enters the browser or changes process-wide configuration.
+                from .runner import run
+                try:
+                    if task=='ad-review':
+                        from .ad_runner import run_ads
+                        result = await asyncio.to_thread(run_ads, store, date, evidence_path)
+                    else:
+                        result = await asyncio.to_thread(run, platform, store, date, task, evidence_path)
+                except (ValueError, OSError, KeyError, TypeError) as error:
+                    raise ToolError(str(error)) from error
+                code,out,err = 0,json.dumps(result,ensure_ascii=False),''
+            elif task in ('daily', 'weekly') and not (refresh or resume_path):
+                if task == 'weekly':
+                    await asyncio.sleep(0)
+                if reads.active(argv,timeout=480):
+                    await progress(1, '相同查询正在取数，等待共享结果')
+                elif any(other[8]==store and other[4] in ('daily','weekly') and
+                         set(window(platform,store,other[6],other[4])).intersection(window(platform,store,date,task))
+                         for other,_ in reads.predecessors(argv,timeout=480) if len(other)==9):
+                    await progress(1, '发现同店重叠日期，等待核验并补取其余日期')
+                code,out,err = await reads.run(overlap, argv, timeout=480)
+            elif task in ('sales','item-traffic','ad-review') and not (refresh or resume_path or category_evidence_path):
+                await progress(1, '相同请求共享本次结果' if reads.active(argv,timeout=480)
+                               else '开始只读查询，结果按模块独立返回')
+                code,out,err = await reads.run(upstream.execute, argv, timeout=480)
+            else:
+                code,out,err = await upstream.execute(argv,timeout=480)
+            if not code:
+                await progress(2, '本模块已返回，请核对覆盖范围和指标缺口')
             return upstream.deliver('shopdate-cli '+platform+' workflow '+task,
                                     code,out,err,slug=platform+'-workflow-'+task)
         return server

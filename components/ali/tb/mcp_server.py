@@ -17,6 +17,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from uuid import uuid4
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -204,7 +205,7 @@ def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
     if len(text) > INLINE:
         folder = state_root() / "mcp-output"
         folder.mkdir(parents=True, exist_ok=True)
-        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^0-9A-Za-z._-]+', '_', slug)[:60]}"
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^0-9A-Za-z._-]+', '_', slug)[:60]}-{uuid4().hex}"
         parsed = _json_summary(out)
         if parsed is not None:
             raw_json, summary = parsed
@@ -289,7 +290,7 @@ def build(*, item_scenario=None) -> MCPServer:
         code, out, err = await execute(tb_argv(p, command, *args))
         return deliver(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
 
-    @mcp.tool(description="切换账号（账号存在用户浏览器的取数桥插件里）：action=list 列出存过的账号和现在登录的是谁；"
+    @mcp.tool(description="切换账号（账号存在用户浏览器的取数桥插件里）：action=list 列出已有账号、当前登录身份及天猫工作流 store_key；"
                           "action=use 换成存过的某个账号（name 填 list 里的名字）；action=save 把浏览器里现在登录的账号存下来（name 是起的名字）；"
                           "action=check 查存下的账号还在不在（不切换，不填 name 就全部查）。"
                           "淘宝/天猫（含千牛、生意参谋、达摩盘、万相台）一组，1688 一组，1688 的把 is_1688 设为 true。"

@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 from uuid import uuid4
 from .ad_review import analyze_ads
-from .evidence import read_evidence,write_evidence,save_json
+from .evidence import read_document,read_evidence,write_evidence,save_json
 from .metrics import window
 from .metrics import CN
 
@@ -87,10 +87,11 @@ def run_ads(store,day,evidence_path=None,legacy_dir=None,output_root=None,resume
         from .legacy_ads import import_snapshot
         payload=import_snapshot(legacy_dir,store,day)
         evidence_path=folder/'evidence.json'
-        write_evidence(evidence_path,payload)
+        document=write_evidence(evidence_path,payload)
     elif evidence_path:
         evidence_path=Path(evidence_path).resolve()
-        payload=read_evidence(evidence_path,'symc',store)
+        document=read_document(evidence_path,'symc',store)
+        payload=document['payload']
     else:
         from .ad_source import acquire
         from .ad_source_live import Provider
@@ -113,6 +114,9 @@ def run_ads(store,day,evidence_path=None,legacy_dir=None,output_root=None,resume
         except Exception as error:
             save_json(folder/'failure.json',{'status':'failed','date':day,'store_key':store,
                 'error':str(error),'checkpoint':str(evidence_path),'automatic_retry':False})
+            checkpoint_path=evidence_path if evidence_path.is_file() else (resume_path if not refresh else None)
+            if checkpoint_path:
+                raise RuntimeError(f'{error} 进度文件 {checkpoint_path}，未生成完整归因。') from error
             raise
         if category_evidence_path:
             payload['provenance']['category_evidence']={'path':str(Path(category_evidence_path).resolve()),
@@ -122,10 +126,10 @@ def run_ads(store,day,evidence_path=None,legacy_dir=None,output_root=None,resume
                 **category_seed['provenance'],'available_items':len(category_seed['items']),
                 'load_ms':cache_ms}
         payload['source_requests_this_call']=provider.requests
-        write_evidence(evidence_path,payload)
+        document=write_evidence(evidence_path,payload)
     report=analyze_ads(payload,store,day)
     report['evidence']={'path':str(evidence_path),
-        'sha256':json.loads(Path(evidence_path).read_text(encoding='utf-8'))['sha256']}
+        'sha256':document['sha256']}
     report['provenance']=payload.get('provenance',{})
     report['collection']={'mode':mode,
         'source_requests_this_call':payload.get('source_requests_this_call',0) if mode.startswith('live') else 0,

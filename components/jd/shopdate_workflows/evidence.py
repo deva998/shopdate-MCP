@@ -29,6 +29,10 @@ def save_json(path,document):
 
 
 def read_evidence(path,platform,store):
+    return read_document(path,platform,store)['payload']
+
+
+def read_document(path,platform,store):
     doc=json.loads(Path(path).read_text(encoding='utf-8'))
     if doc.get('schema_version')!=VERSION or doc.get('formula_version')!=VERSION:
         raise ValueError('证据或公式版本不兼容。')
@@ -37,4 +41,4 @@ def read_evidence(path,platform,store):
         raise ValueError('证据哈希不符，禁止重放。')
     if payload.get('platform')!=platform or payload.get('store_key')!=store:
         raise ValueError('证据店铺或平台不符。')
-    return payload
+    return doc

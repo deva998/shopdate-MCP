@@ -69,15 +69,24 @@ def coverage_status(complete,total,observed):
     return 'partial_pagination' if observed or total is not None else 'unavailable'
 
 
+def accept_page(p,day,expected_page,size,total,seen):
+    if p.get('date')!=day or p.get('page')!=expected_page or p.get('page_size')!=size or p.get('official_total')!=total or not p.get('page_records_complete'):
+        return '分页口径、总数或每页记录数发生变化'
+    ids=[r['service_id'] for r in p['orders']]
+    if len(set(ids))!=len(ids) or seen.intersection(ids):
+        return '跨页服务单重复，停止拼接'
+    seen.update(ids)
+
+
 def aggregate(pages,day,store,error=None,*,error_code=None):
     rows=[];seen=set();issues=[];total=pages[0]['official_total'] if pages else None
     size=pages[0]['page_size'] if pages else 100
     for expected_page,p in enumerate(pages,1):
-        if p.get('date')!=day or p.get('page')!=expected_page or p.get('page_size')!=size or p.get('official_total')!=total or not p.get('page_records_complete'):
-            issues.append('分页口径、总数或每页记录数发生变化');break
-        ids=[r['service_id'] for r in p['orders']]
-        if len(set(ids))!=len(ids) or seen.intersection(ids):issues.append('跨页服务单重复，停止拼接');break
-        seen.update(ids);rows.extend(p['orders'])
+        issue=accept_page(p,day,expected_page,size,total,seen)
+        if issue:
+            issues.append(issue)
+            break
+        rows.extend(p['orders'])
     if error:issues.append(error)
     expected_pages=max(1,(total+size-1)//size) if total is not None else None
     complete=not issues and total is not None and len(pages)==expected_pages and len(seen)==total
@@ -117,16 +126,23 @@ def aggregate(pages,day,store,error=None,*,error_code=None):
           '同订单可有多张服务单；商品热点按服务单关联计数，不把一张服务单金额复制分摊给多件商品。',
           '没有原付款队列及观察期分母，不计算真实退货率、净销售或利润。']}
 
-def collect_all(day,store):
+def collect_all(day,store,*,progress=None):
     from .api_client import APIClient
-    pages=[];failure=None;error_code=None
+    pages=[];failure=None;error_code=None;seen=set()
     try:
         with APIClient({'platform':'jd','store_key':store},min_extension='0.9.13') as client:
             for index in range(1,2001):
                 print(f'售后申请日{day}：读取第{index}页（100条/页）',flush=True)
                 pages.append(collect(day,store,index,page_size=100,client=client))
-                result=aggregate(pages,day,store)
-                if result['errors'] or result['whole_day_complete']:break
+                total=pages[0]['official_total']
+                if accept_page(pages[-1],day,index,100,total,seen):
+                    break
+                expected=max(1,(total+99)//100)
+                if progress:
+                    progress({'verified_pages':index,'expected_pages':expected,
+                              'verified_services':len(seen),'official_total':total,
+                              'whole_day_complete':False})
+                if index>=expected:break
             else:failure='达到登记分页上限，未完成全日覆盖';error_code='pagination_failed'
     except JDQueryError as exc:failure=str(exc);error_code=exc.code
     except Exception as exc:failure=str(exc)

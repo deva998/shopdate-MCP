@@ -1,7 +1,7 @@
 """tb account：在多个账号之间切换。
 
 账号的登录 cookie 存在浏览器插件里（插件弹窗也能保存、切换、删除）；这里只叫插件「列出」「保存为某名字」「换成某名字」，
-插件只回账号名和昵称，登录 cookie 不出浏览器。淘宝系（淘宝、天猫、千牛、生意参谋、达摩盘、万相台）一组，1688 一组，互不影响。
+插件返回账号标识和昵称，登录 cookie 不出浏览器。淘宝系（淘宝、天猫、千牛、生意参谋、达摩盘、万相台）一组，1688 一组，互不影响。
 """
 from __future__ import annotations
 
@@ -77,6 +77,8 @@ def cmd_list(server, args) -> int:
         cur = res["current"][scope]
         now = f"现在登录：{cur['nick'] or cur['uid']}" if cur["loggedIn"] else "现在没有登录"
         print(f"【{cur['label']}】{now}")
+        if scope == "taobao" and cur["loggedIn"] and re.fullmatch(r"[0-9]+", str(cur.get("uid"))):
+            print(f"  当前工作流 store_key=sycm:account:{cur['uid']}")
         accounts = res["scopes"].get(scope) or []
         if not accounts:
             print("  （还没有存过账号。在浏览器里登录后运行：tb account save <名字>"

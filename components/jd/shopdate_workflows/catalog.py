@@ -39,7 +39,7 @@ def catalog(platform):
       'customer_service':[] if platform=='jd' else ['sale-cs-list','reception-list','inquiry-loss-list']}
     rows=[{'id':task,'scope':'in_scope','implementation':'shared_workflow',
         'verification':'see_acceptance_receipts','commands':['workflow '+task],
-        'data_coverage':'checked_per_run_not_implied_by_implementation'} for task in ('daily','weekly')]
+        'data_coverage':'checked_per_run_not_implied_by_implementation'} for task in (('daily','weekly') if platform=='jd' else ('daily','weekly','sales','item-traffic'))]
     rows.append(scenario(platform,'single_product'))
     if platform=='jd':
         rows.append(scenario(platform,'after_sales'))

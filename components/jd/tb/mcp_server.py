@@ -17,6 +17,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from uuid import uuid4
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -225,7 +226,7 @@ def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
     if len(text) > INLINE:
         folder = state_root() / "mcp-output"
         folder.mkdir(parents=True, exist_ok=True)
-        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^0-9A-Za-z._-]+', '_', slug)[:60]}"
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^0-9A-Za-z._-]+', '_', slug)[:60]}-{uuid4().hex}"
         parsed = _json_summary(out)
         if parsed is not None:
             raw_json, summary = parsed
@@ -274,6 +275,8 @@ def build() -> MCPServer:
                     version=os.environ.get('SHOPDATE_PACKAGE_VERSION',''))
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
     plat_doc = f"平台：{'、'.join(f'{n}（{display(n)}）' for n in names)}" + ("，只有一个时可以不填。" if len(names) == 1 else "。")
+    from shopdate_workflows.concurrent_reads import ConcurrentReads
+    reads = ConcurrentReads()
     help_cache: dict[tuple[str, str], str] = {}
 
     @mcp.tool(description="检查能不能取数：浏览器插件装没装、连不连得上、平台登录状态。出问题时先跑它，按提示处理。" + plat_doc,
@@ -298,7 +301,7 @@ def build() -> MCPServer:
         return rendered
 
     @mcp.tool(description="运行一条只读命令。必须明确 platform=jd；推荐指定 store（stores 返回的 store_key），若当前浏览器仅登录唯一京东店铺且未传 store 将自动核验绑定，多店铺时必须显式指定。京东示例：platform=jd, command=shop-overview, store=jd:mall:123, args=[--date,2026-10-17]；日期项需为字符串。"
-                          "参数照 commands 给出的写，一个参数一项。输出太长时会存成文件（合法 JSON 存为 .json 并返回结构摘要）；"
+                          "after-sales-list 全日新取用 --all-pages，按 next_call 查看进度；仅在接受历史状态时用 --verified-snapshot 重验整日快照，须标出采集时间和缺口。参数照 commands 给出的写，一个参数一项。输出太长时会存成文件（合法 JSON 存为 .json 并返回结构摘要）；"
                           "要整份明细时可以加 --out 文件名。修改店铺的操作（如带 --execute 的）不能在这里运行。" + plat_doc,
               annotations=ro)
     async def run(command: str, args: list[str] | None = None, platform: str = "", store: str = "") -> str:
@@ -322,7 +325,18 @@ def build() -> MCPServer:
                 store, auto_bound_label = await resolve_unique_jd_store()
             if store:
                 args = [*args, "--store", store]
-        code, out, err = await execute(tb_argv(p, command, *args))
+        argv = tb_argv(p, command, *args)
+        # Only fixed-date, store-bound reports. Never coalesce job creation or real-time reads.
+        if (store and "--date" in args and command in {
+                "shop-overview", "traffic-sources", "category-analysis", "user-overview",
+                "industry-overview", "industry-products", "industry-shops", "after-sales-list",
+                "product-items", "new-products-sku", "new-products-spu"}
+                and all(arg in {"--date", "--store", "--period", "--compare", "--dimension",
+                                "--page", "--source-level", "--category", "--channel", "--business",
+                                "--limit", "--transport"} for arg in args if arg.startswith("-"))):
+            code, out, err = await reads.run(execute, argv)
+        else:
+            code, out, err = await execute(argv)
         rendered = deliver(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
         if auto_bound_label:
             return f"（已自动绑定当前唯一京东店铺：{auto_bound_label}）\n" + rendered

@@ -1,4 +1,29 @@
 /* JD scheduler independent of the original Taobao bridge loop. No API replay. */
+// Retain at most one owned, successfully read product page for the next
+// dimension. The observer, store checks and query are always run afresh.
+let jdIdleProduct=null;
+async function takeProductPage(store,page){
+  const idle=jdIdleProduct;
+  if(!idle)return null;
+  clearTimeout(idle.timer);
+  jdIdleProduct=null;
+  try{
+    const tab=await chrome.tabs.get(idle.id);
+    if(idle.store===store&&idle.page===page&&Date.now()<idle.until&&!tab.active&&!tab.pinned&&
+       !tab.pendingUrl&&!tab.discarded&&!tab.frozen&&tab.url?.split(/[?#]/)[0]===page)return tab;
+  }catch(_){}
+  await closeJDBackground(idle.id,idle.page);
+  return null;
+}
+function retainProductPage(store,page,id){
+  const idle={store,page,id,until:Date.now()+60000};
+  jdIdleProduct=idle;
+  idle.timer=setTimeout(()=>{
+    if(jdIdleProduct!==idle)return;
+    jdIdleProduct=null;
+    closeJDBackground(idle.id,page);
+  },60000);
+}
 async function runJDNativeJob(job,options={}) {
   const contracts=await (await fetch(chrome.runtime.getURL('report-contracts.json'))).json();
   const contract=contracts[job.report_key];
@@ -15,12 +40,14 @@ async function runJDNativeJob(job,options={}) {
       return result[0].result;
     }finally{clearTimeout(timer);}
   }
+  const isProduct=['products-sku','products-spu'].includes(job.report_key);
+  const owned=isProduct?await takeProductPage(job.expected_store.store_key,contract.page):null;
   let tab,createdTab=null,diagnostics=[],wrongIdentity=false;
   for(let pass=0;pass<2 && !tab;pass++){
     const discoveryStarted=Date.now();
     do{
       const tabs=await chrome.tabs.query({url:contract.page+'*'});
-      const matching=tabs.filter(item=>item.url?.split(/[?#]/)[0]===contract.page);
+      const matching=tabs.filter(item=>(!isProduct||!item.active)&&item.url?.split(/[?#]/)[0]===contract.page);
       if(!matching.length && pass===0)break;
       diagnostics=[];
       const candidates=await Promise.all(matching.map(async candidate=>{
@@ -32,14 +59,16 @@ async function runJDNativeJob(job,options={}) {
           diagnostics.push('标签'+candidate.id+'：'+(actual?.store_key?'店铺不符':'身份DOM尚未就绪'));return null;
         }catch(error){diagnostics.push('标签'+candidate.id+'：'+String(error.message || error));return null;}
       }));
-      tab=candidates.filter(Boolean).sort((a,b)=>Number(!!b.active)-Number(!!a.active) || a.id-b.id)[0];
+      tab=candidates.filter(Boolean).sort((a,b)=>Number(b.id===owned?.id)-Number(a.id===owned?.id)||Number(!!b.active)-Number(!!a.active) || a.id-b.id)[0];
       if(tab)break;
       await delay(400);
     }while(Date.now()-discoveryStarted<12000);
     if(!tab && pass===0 && !wrongIdentity){createdTab=await chrome.tabs.create({url:contract.page,active:false});}
     else if(!tab)break;
   }
-  if(!tab){if(createdTab)await chrome.tabs.remove(createdTab.id);throw Object.assign(new Error('无法核验指定店铺报表页：'+contract.page+'；'+diagnostics.join('；')),{code:wrongIdentity?'identity_unverified':'page_unready'});}
+  if(owned&&owned.id!==tab?.id)await closeJDBackground(owned.id,contract.page);
+  if(owned&&owned.id===tab?.id)createdTab=owned;
+  if(!tab){if(createdTab)await closeJDBackground(createdTab.id,contract.page);throw Object.assign(new Error('无法核验指定店铺报表页：'+contract.page+'；'+diagnostics.join('；')),{code:wrongIdentity?'identity_unverified':'page_unready'});}
   const input={id:job.id,page:contract.page,endpoint:contract.endpoint,expected,store:job.expected_store.store_key,requested_after:job.requested_after,timeout_ms:125000};
   const actions=[],started=Date.now();
   async function step(name){
@@ -47,7 +76,6 @@ async function runJDNativeJob(job,options={}) {
     actions.push(name);return value;
   }
   const settle=()=>delay(options.settleMs ?? 500);
-  const isProduct=['products-sku','products-spu'].includes(job.report_key);
   let installed=false,handedOff=false,failureCode='page_unready';
   try{
     await execute(tab.id,jdNativeObserver,[{...input,op:'install'}]);installed=true;
@@ -107,7 +135,9 @@ async function runJDNativeJob(job,options={}) {
     throw error;
   }finally{
     if(installed)try{await execute(tab.id,jdNativeObserver,[{...input,op:'clear'}]);}catch(_){}
-    if(createdTab && (!options.keepCreatedTab || !handedOff))try{await chrome.tabs.remove(createdTab.id);}catch(_){}
+    if(createdTab&&isProduct&&handedOff&&!options.keepCreatedTab)
+      retainProductPage(job.expected_store.store_key,contract.page,createdTab.id);
+    else if(createdTab&&(!options.keepCreatedTab||!handedOff))await closeJDBackground(createdTab.id,contract.page);
   }
 }
 

@@ -36,9 +36,9 @@ def current_symc(server=None):
         if owned:server.stop()
 
 
-def collect(platform,store,dates,checkpoint,seed=None,refresh=False):
+def collect(platform,store,dates,checkpoint,seed=None,refresh=False,retry_missing=()):
     from .reuse import prepare_reuse
-    reuse=prepare_reuse(seed,platform,store,dates,refresh) if seed is not None else {
+    reuse=prepare_reuse(seed,platform,store,dates,refresh,retry_missing) if seed is not None else {
         'rows':[],'sources':[],'reused_dates':[],'pending_dates':list(dates)}
     started=time.perf_counter()
     payload={'platform':platform,'store_key':store,'rows':reuse['rows'],'sources':reuse['sources'],
@@ -51,7 +51,9 @@ def collect(platform,store,dates,checkpoint,seed=None,refresh=False):
         payload['sources'].sort(key=lambda row:row['date'])
         payload['verified_dates']=sorted(set(payload['verified_dates']))
         write_evidence(checkpoint,payload)
-    if not reuse['pending_dates']:
+    needs_factor = platform=='symc' and len(dates)==7 and (
+        (seed or {}).get('grow_factor',{}).get('date')!=dates[-1] or bool(reuse['pending_dates']))
+    if not reuse['pending_dates'] and not needs_factor:
         payload.update(identity_verified=True,acquired_at=seed.get('acquired_at'),
                        overview_request_count=0,collection_ms=0)
         if seed.get('grow_factor',{}).get('date')==dates[-1]:payload['grow_factor']=seed['grow_factor']
@@ -85,15 +87,17 @@ def collect(platform,store,dates,checkpoint,seed=None,refresh=False):
     else:
         from tb.platforms.sycm import cli
         from tb.core import transport
-        before=current_symc();verify_symc_identity(before,store)
-        payload['identity_before']=before
         try:
-            # Reuse one existing SYCM client; serial daily requests, no concurrent bridge.
             cookies=cli.load_taobao_cookies()
+            server=getattr(cookies.client,'_bridge_server',None)
+            if server is None:
+                raise ValueError('天猫工作流需要已连接的账号数据桥。')
+            before=current_symc(server);verify_symc_identity(before,store)
+            payload['identity_before']=before
             for day in reuse['pending_dates']:
                 table=cli.fetch_home_table(day,day,cookies=cookies)
                 # Same bridge: no second listener or competing account connection.
-                identity=current_symc(getattr(cookies.client,'_bridge_server',None))
+                identity=current_symc(server)
                 verify_symc_identity(identity,store)
                 payload['rows'].extend(symc_rows(table,store))
                 payload['sources'].append({'date':day,'command':'home-table','raw':table,
@@ -113,10 +117,10 @@ def collect(platform,store,dates,checkpoint,seed=None,refresh=False):
                     if any(word in text.lower() for word in ('605','验证码','滑块','登录','login','captcha')):
                         raise
                     payload['grow_factor']={'status':'unavailable','error_type':type(error).__name__}
+            after=current_symc(server);verify_symc_identity(after,store)
         finally:
             if cli._CLIENT is not None:
                 transport.release(cli._CLIENT);cli._CLIENT=None
-        after=current_symc();verify_symc_identity(after,store)
         payload['identity_after']=after;payload['identity_verified']=True
     payload['collection_ms']=round((time.perf_counter()-started)*1000)
     payload['overview_request_count']=len(reuse['pending_dates'])

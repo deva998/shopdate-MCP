@@ -4,6 +4,64 @@ const JD_ORDER_URL='https://sff.jd.com/api?v=1.0&appId=COCX0HBWR4BA7RDVDBIQ&api=
 const JD_ORDER_SHOP_PAGE='https://shop.jd.com/jdm/seller/shop/information?_JDMOMID_=1201,6571';
 const jdOrderLastPage=new Map();
 const jdOrderLookupPages=new Map();
+// One owned information tab, never a cached merchant identity. Every page
+// still reads the official mall link and merchant ID before and after capture.
+let jdIdleInfo=null, jdLoginEpoch=0, jdLastAccount;
+async function jdAccountEpoch(){
+ // Session tokens rotate on ordinary navigation. Compare the existing vault's
+ // account identifier locally; no account value is sent to the MCP.
+ const {uid}=whoIs('jd',await scopeCookies('jd'));
+ if(jdLastAccount!==uid){jdLoginEpoch++;jdLastAccount=uid;}
+ if(!uid)throw new Error('无法确认当前京东登录账号，已停止读取');
+ return jdLoginEpoch;
+}
+async function closeJDBackground(id,url){
+ try{
+  const tab=await chrome.tabs.get(id);
+  if(!tab.active&&!tab.pinned&&!tab.pendingUrl&&tab.url?.split(/[?#]/)[0]===url.split(/[?#]/)[0])
+   await chrome.tabs.remove(id);
+ }catch(_){}
+}
+async function acquireJDInfo(store,kind,date,page){
+ const path=JD_ORDER_SHOP_PAGE.split('?')[0],epoch=await jdAccountEpoch();
+ const key=[store,kind,date].join('|');
+ const idle=jdIdleInfo;
+ jdIdleInfo=null;
+ let tab,owned=false;
+ if(idle){
+  clearTimeout(idle.timer);
+  if(idle.key===key&&idle.next===page&&idle.epoch===epoch&&Date.now()<idle.until){
+   try{
+    const t=await chrome.tabs.get(idle.id);
+    if(!t.discarded&&!t.frozen&&!t.pendingUrl&&t.status==='complete'&&t.url?.split(/[?#]/)[0]===path){
+     tab=t;owned=!t.active&&!t.pinned;
+    }
+   }catch(_){}
+  }
+  if(!tab)await closeJDBackground(idle.id,JD_ORDER_SHOP_PAGE);
+ }
+ if(!tab){
+  const candidates=await chrome.tabs.query({url:path+'*'});
+  const ready=candidates.filter(t=>t.id!==idle?.id&&!t.discarded&&!t.frozen&&!t.pendingUrl&&t.status==='complete'&&t.url?.split(/[?#]/)[0]===path);
+  if(ready.length===1)tab=ready[0];
+ }
+ if(!tab){tab=await chrome.tabs.create({url:JD_ORDER_SHOP_PAGE,active:false});owned=true;}
+ async function check(){
+  if(epoch!==await jdAccountEpoch())throw new Error('京东登录会话已变化，停止本次读取，请从第1页重新核验');
+ }
+ async function release(next){
+  if(!owned)return;
+  if(!next||epoch!==jdLoginEpoch||jdIdleInfo)return closeJDBackground(tab.id,JD_ORDER_SHOP_PAGE);
+  const entry={id:tab.id,key,next,epoch,until:Date.now()+45000};
+  jdIdleInfo=entry;
+  entry.timer=setTimeout(()=>{
+   if(jdIdleInfo!==entry)return;
+   jdIdleInfo=null;
+   closeJDBackground(entry.id,JD_ORDER_SHOP_PAGE);
+  },45000);
+ }
+ return {tab,check,release,epoch};
+}
 function validateOrderJob(job,template){
  const stable=v=>Array.isArray(v)?v.map(stable):v && typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
  if(job.probe_key==='order-lookup'){
@@ -68,8 +126,26 @@ async function orderNativeRead(input){
    try{
     const url=new URL(meta.url,location.href),wanted=new URL(input.url);
     if(meta.method.toUpperCase()==='POST' && url.origin===wanted.origin && url.pathname===wanted.pathname && ['v','appId','api'].every(k=>url.searchParams.get(k)===wanted.searchParams.get(k))){
-     const parsed=JSON.parse(body);match=JSON.stringify(stable(parsed))===expected;
-     if(!match){const d=parsed.request?.data || {};lastMismatch={begin:d.orderCreateTimeBegin,end:d.orderCreateTimeEnd,page:d.current,pageSize:d.pageSize,tab:d.orderTab};}
+     const parsed=JSON.parse(body);
+     // The current official form adds an unset outerId. Only that exact null
+     // is equivalent to omission. Never modify the actual outgoing body.
+     if(parsed?.request?.data?.outerId===null&&!Object.hasOwn(request.request.data,'outerId'))
+      delete parsed.request.data.outerId;
+     match=JSON.stringify(stable(parsed))===expected;
+     if(!match){
+      const d=parsed.request?.data||{},wantedData=request.request.data;
+      const differences=[...new Set([...Object.keys(d),...Object.keys(wantedData)])]
+       .filter(k=>JSON.stringify(stable(d[k]))!==JSON.stringify(stable(wantedData[k])))
+       .map(k=>k.replace(/[^A-Za-z0-9_]/g,'').slice(0,48)+':'+(d[k]===undefined?'missing':d[k]===null?'null':Array.isArray(d[k])&&!d[k].length?'emptyList':typeof d[k]));
+      for(const section of ['request','accessContext']){
+       const actual=parsed[section]||{},spec=request[section]||{};
+       for(const key of new Set([...Object.keys(actual),...Object.keys(spec)])){
+        if(key!=='data'&&JSON.stringify(stable(actual[key]))!==JSON.stringify(stable(spec[key])))
+         differences.push(section+'.'+key.replace(/[^A-Za-z0-9_]/g,'').slice(0,48)+':'+typeof actual[key]);
+       }
+      }
+      lastMismatch={begin:d.orderCreateTimeBegin,end:d.orderCreateTimeEnd,page:d.current,pageSize:d.pageSize,tab:d.orderTab,differences:differences.slice(0,20)};
+     }
     }
    }catch(_){}
    if(match){
@@ -153,7 +229,8 @@ async function orderNativeRead(input){
 }
 async function runJDOrderJob(job){
  const template=await (await fetch(chrome.runtime.getURL('order-template.json'))).json();
- const input=validateOrderJob(job,template),created=[],deadline=Date.now()+55000;
+ let infoLease,nextInfo;
+ const input=validateOrderJob(job,template),deadline=Date.now()+55000;
  async function execute(tabId,func,args=[],timeout=4000){
   timeout=Math.min(timeout,Math.max(1,deadline-Date.now()));
   let timer;try{
@@ -167,11 +244,11 @@ async function runJDOrderJob(job){
   const pool=jdOrderLookupPages.get(store);if(!pool)return;
   clearTimeout(pool.timer);jdOrderLookupPages.delete(store);
   // Every pool entry originates from our own tabs.create, never user tabs.
-  await chrome.tabs.remove(pool.id);
+  await closeJDBackground(pool.id,JD_ORDER_PAGE);
  }
  async function lookupPage(){
   const pool=jdOrderLookupPages.get(store);
-  if(pool){clearTimeout(pool.timer);try{const tab=await chrome.tabs.get(pool.id);if(tab.status==='complete'&&!tab.discarded&&!tab.frozen&&tab.url?.split('?')[0]===JD_ORDER_PAGE.split('?')[0])return tab;}catch(_){}await discardLookup();}
+  if(pool){clearTimeout(pool.timer);try{const tab=await chrome.tabs.get(pool.id);if(!tab.active&&tab.status==='complete'&&!tab.discarded&&!tab.frozen&&tab.url?.split('?')[0]===JD_ORDER_PAGE.split('?')[0])return tab;}catch(_){}await discardLookup();}
   const tab=await chrome.tabs.create({url:JD_ORDER_PAGE,active:false});
   jdOrderLookupPages.set(store,{id:tab.id});
   await chrome.tabs.update(tab.id,{autoDiscardable:false});
@@ -179,44 +256,32 @@ async function runJDOrderJob(job){
  }
  async function prepareLookup(tab){
   let state=await execute(tab.id,prepareJDOrderPage,[],18000);
-  const current=await chrome.tabs.get(tab.id);
-  // The official micro-app can defer initial date controls in a never-visible
-  // tab. Initialize only our own tab, then restore the previous selection
-  // before any order request. Never focus a browser window or user report.
-  if(!state.ready&&state.field_count===0&&state.query_count===1&&state.visibility==='hidden'&&!current.active&&Number.isInteger(current.windowId)&&deadline-Date.now()>10000){
-   const previous=(await chrome.tabs.query({active:true,windowId:current.windowId}))[0];
-   if(previous&&previous.id!==tab.id){
-    let restored=false;
-    try{await chrome.tabs.update(tab.id,{active:true});state=await execute(tab.id,prepareJDOrderPage,[],18000);}
-    finally{
-     try{const now=await chrome.tabs.get(tab.id);if(now.active){await chrome.tabs.get(previous.id);await chrome.tabs.update(previous.id,{active:true});restored=true;}}catch(_){}
-     diagnostics.push({stage:'order-page-visible-initialization',tab_id:tab.id,previous_tab_restored:restored});
-     if((await chrome.tabs.get(tab.id)).active)throw new Error('未能恢复原标签页，停止订单查询');
-    }
-   }
-  }
+  // An exact-ID lookup must never take over the operator's active tab.
+  if(!state.ready&&state.visibility==='hidden'&&deadline-Date.now()>10000)
+   state=await execute(tab.id,prepareJDOrderPage,[],10000);
   diagnostics.push({stage:'order-page-prepared',tab_id:tab.id,ready:!!state.ready,visibility:state.visibility,active:!!(await chrome.tabs.get(tab.id)).active});
   if(!state.ready)throw new Error('订单报表控件未就绪；date_fields='+state.field_count+'；query_buttons='+state.query_count);
  }
  try{
-  const infoTabs=await chrome.tabs.query({url:'https://shop.jd.com/jdm/seller/shop/information*'});
-  let info=infoTabs.filter(t=>!t.discarded && t.status==='complete').sort((a,b)=>b.id-a.id)[0];
-  if(!info){info=await chrome.tabs.create({url:JD_ORDER_SHOP_PAGE,active:false});created.push(info.id);info=await ready(info,JD_ORDER_SHOP_PAGE);}
+  infoLease=await acquireJDInfo(store,job.probe_key,input.date,input.page);
+  const info=await ready(infoLease.tab,JD_ORDER_SHOP_PAGE);
   let merchant=null;const until=Date.now()+10000;
   do{try{merchant=await execute(info.id,readJDOrderMerchant);if(merchant)break;}catch(_){}await new Promise(r=>setTimeout(r,200));}while(Date.now()<until);
   if(!merchant || merchant.store_key!==job.expected_store.store_key)throw new Error('京麦商家与指定商智商城不一致或身份页未就绪');
+  await infoLease.check();
   const tabs=input.lookup_ids?[]:await chrome.tabs.query({url:'https://shop.jd.com/jdm/trade/orders/order-list*'});
   const lookupOwned=new Set([...jdOrderLookupPages.values()].map(p=>p.id));
-  let tab=input.lookup_ids?await lookupPage():tabs.filter(t=>!lookupOwned.has(t.id)&&!t.discarded&&!t.frozen&&t.status==='complete').sort((a,b)=>b.id-a.id)[0];
+  let tab=input.lookup_ids?await lookupPage():tabs.filter(t=>!t.active&&!lookupOwned.has(t.id)&&!t.discarded&&!t.frozen&&t.status==='complete').sort((a,b)=>b.id-a.id)[0];
   // Keep a newly opened report page available for the next read-only page.
   if(!tab){tab=await chrome.tabs.create({url:JD_ORDER_PAGE,active:false});tab=await ready(tab,JD_ORDER_PAGE);}
   const cacheKey=job.expected_store.store_key+'|'+input.date;
   const prior=jdOrderLastPage.get(cacheKey);
-  if(input.page>1 && (!prior || prior.tab!==tab.id || prior.page!==input.page-1 || prior.merchant!==merchant.merchant_id))throw new Error('订单分页会话变化，请先重新读取第1页；不跳页或猜测覆盖');
+  if(input.page>1 && (!prior || prior.epoch!==infoLease.epoch || prior.tab!==tab.id || prior.page!==input.page-1 || prior.merchant!==merchant.merchant_id))throw new Error('订单分页会话变化，请先重新读取第1页；不跳页或猜测覆盖');
   let result;
   for(let attempt=0;attempt<2;attempt++){
    try{
     if(input.lookup_ids)await prepareLookup(tab);
+    if((await chrome.tabs.get(tab.id)).active)throw new Error('订单页正在前台使用，停止后台查询');
     result=await execute(tab.id,orderNativeRead,[{...input,merchant_id:merchant.merchant_id,verified_page_size:input.lookup_ids?jdOrderLookupPages.get(store)?.pageSize:undefined}],28000);break;
    }
    catch(error){
@@ -233,14 +298,19 @@ async function runJDOrderJob(job){
   const merchantAfter=await execute(info.id,readJDOrderMerchant);
   if(merchantAfter.store_key!==merchant.store_key || merchantAfter.merchant_id!==merchant.merchant_id)throw new Error('订单读取期间店铺身份改变');
   if(input.lookup_ids&&jdOrderLookupPages.get(store)?.id===tab.id)jdOrderLookupPages.get(store).pageSize=50;
-  if(!input.lookup_ids)jdOrderLastPage.set(cacheKey,{tab:tab.id,page:input.page,merchant:merchant.merchant_id});
-  const merchantBinding=JSON.parse(result.text).data.venderId==null?'same_origin_official_shop_information':'response_vendor_and_official_information';
+  if(!input.lookup_ids)jdOrderLastPage.set(cacheKey,{epoch:infoLease.epoch,tab:tab.id,page:input.page,merchant:merchant.merchant_id});
+  await infoLease.check();
+  const data=JSON.parse(result.text).data,total=data.total??data.totalItem;
+  const size=template.request.data.pageSize;
+  if(input.lookup_ids)nextInfo=1;
+  else if(data.results?.length===size&&(!Number.isSafeInteger(total)||input.page*size<total))nextInfo=input.page+1;
+  const merchantBinding=data.venderId==null?'same_origin_official_shop_information':'response_vendor_and_official_information';
   return {...result,diagnostics,identity:{...merchantAfter,identity_kind:'official_shop_information_and_mall_link',merchant_identity_kind:merchant.kind,merchant_identity_anchor:JD_ORDER_SHOP_PAGE,merchant_binding:merchantBinding},source:'registered-api',transport:'registered-api',execution_page:tab.url};
  }catch(error){if(input.lookup_ids)try{await discardLookup();}catch(_){}throw error;}
  finally{
   const pool=input.lookup_ids&&jdOrderLookupPages.get(store);
   if(pool){clearTimeout(pool.timer);pool.timer=setTimeout(()=>{if(jdOrderLookupPages.get(store)===pool)discardLookup().catch(()=>{});},120000);}
-  for(const id of created)try{await chrome.tabs.remove(id);}catch(_){}
+  await infoLease?.release(nextInfo);
  }
 }
 if(typeof module!=='undefined')module.exports={validateOrderJob,readJDOrderMerchant,prepareJDOrderPage,orderNativeRead,runJDOrderJob};

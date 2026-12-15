@@ -83,7 +83,7 @@ flowchart LR
 <summary><b>方式二：手动安装（展开查看 Windows / macOS 完整步骤）</b></summary>
 
 #### 1. 获取项目
-推荐下载 [最新正式版 v1.3.6 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.6/shopdate-MCP-v1.3.6.zip)（附 [SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.6/shopdate-MCP-v1.3.6.zip.sha256)），或直接克隆仓库：
+推荐下载 [最新正式版 v1.3.7 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.7/shopdate-MCP-v1.3.7.zip)（附 [SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.7/shopdate-MCP-v1.3.7.zip.sha256)），或直接克隆仓库：
 
 ```sh
 git clone https://github.com/deva998/shopdate-MCP.git
@@ -95,13 +95,13 @@ cd shopdate-MCP
 
 ```powershell
 # Windows PowerShell（核对 Hash 与 .sha256 第一列一致）
-Get-FileHash .\shopdate-MCP-v1.3.6.zip -Algorithm SHA256
-Get-Content .\shopdate-MCP-v1.3.6.zip.sha256
+Get-FileHash .\shopdate-MCP-v1.3.7.zip -Algorithm SHA256
+Get-Content .\shopdate-MCP-v1.3.7.zip.sha256
 ```
 
 ```sh
 # macOS
-shasum -a 256 -c shopdate-MCP-v1.3.6.zip.sha256
+shasum -a 256 -c shopdate-MCP-v1.3.7.zip.sha256
 ```
 
 </details>
@@ -125,7 +125,7 @@ sh ./install.sh
 2. 点击**加载已解压的扩展程序**，选择 `CHROME_EXTENSION` 目录（请勿移动或删除该目录）。
 3. 在同一 Chrome 中登录需要使用的京东商智、生意参谋或万相台后台。
 
-> v1.3.6 配套 **0.9.72** 数据桥（含自主售后日历修复与商品取数诊断）。升级指南见 [extension/README.md](extension/README.md)。
+> v1.3.7 配套 **0.9.72.3** 数据桥（优化京东店铺核验、订单字段兼容、商品页面复用与售后日历定位）。升级指南见 [extension/README.md](extension/README.md)。
 
 #### 4. 合并配置到 AI 客户端
 在 `MCP_CONFIG_EXPORT` 中找到对应客户端配置并合并（保留原有其他服务），完成后重启或刷新 MCP：
@@ -185,6 +185,10 @@ npx skills add deva998/shopdate-MCP -g
 | **生意参谋 & 生意经** | 店铺核心看板、流量来源、品类/商品排行、交易退款、人群会员、部分市场榜单与竞品 | `sycm` |
 | **万相台无界** | 推广总览、场景/计划/活动报表、投放 ROI 诊断与复盘 | `alimama` |
 | **诊断与数据核验** | 内置 `guide` / `workflow_catalog` 方法论，自动校验店铺身份、统计周期与数据完整性 | 通用 |
+
+同一客户端可同时提交京东和天猫查询。单个 MCP 服务进程内，同店、同口径的并发基础概况查询会复用已核验的重叠日期。需要全量重取时使用 `refresh=true`。各模块可独立返回，界面显示顺序由客户端决定。
+
+天猫仅需分析销售变化时，使用 `workflow` 的 `task=sales`，传入精确店铺标识和完整历史日。它同时计算当日对前日、最近七日对前七日的访客数、转化率和客单价贡献。退款、推广和增长因子仍需使用对应的完整查询。万相台分页不完整时会停止全量归因。
 
 👉 查看全部已接入接口：[完整功能清单（京东 / 阿里）](功能清单.md)
 

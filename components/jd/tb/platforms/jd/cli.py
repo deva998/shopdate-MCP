@@ -127,6 +127,7 @@ def main(argv):
     ap.add_argument('command',choices=['doctor','accounts','panorama','refund-review','refund-cohort','refund-enrich','after-sales-list','order-list','order-review','product-diagnosis','inventory-sku','shop-overview','shop-realtime','daily-check','weekly-review','product-items','product-full','traffic-sources','traffic-tree','traffic-channels','new-products-sku','new-products-spu','new-products-review','product-test','product-compare-files','capabilities','industry-options','industry-overview','industry-products','industry-shops','category-analysis','category-trend','user-overview','user-detail','user-modules','user-analysis','business-modules','business-analysis'])
     ap.add_argument('--date')
     ap.add_argument('--page',type=int,default=1,help='order-list每页50条、after-sales-list每页10条；必须顺序读取，不把单页当整日全量')
+    ap.add_argument('--verified-snapshot',action='store_true',help='仅 after-sales-list：重验已保存整日售后快照，不联网、不刷新状态')
     ap.add_argument('--all-pages',action='store_true',help='order-list或after-sales-list：后台核验整日分页，返回任务编号，不阻塞MCP等待')
     ap.add_argument('--product-id',help='inventory-sku/product-diagnosis：指定已核验店铺导出中的商品编码；date为归属证据日期，库存始终为当前快照')
     ap.add_argument('--weeks',type=int,choices=[1,2],default=1,help='仅product-test：1为七日测款，2为固定新品队列两周对照')
@@ -151,6 +152,20 @@ def main(argv):
     if args.product_id and args.command not in ('inventory-sku','product-diagnosis'):raise ValueError('--product-id仅支持inventory-sku或product-diagnosis')
     if args.command=='product-diagnosis' and not args.product_id:raise ValueError('SKU诊断必须指定--product-id')
     if args.weeks!=1 and args.command!='product-test':raise ValueError('--weeks仅支持product-test')
+    if args.verified_snapshot:
+        from .refund_review import saved_cases
+        import re
+        if (args.command!='after-sales-list' or args.job_id or args.background or args.foreground
+                or args.page!=1 or args.all_pages or args.transport!='api'
+                or not re.fullmatch(r'jd:mall:[0-9]+',args.store or '') or not args.date
+                or datetime.strptime(args.date,'%Y-%m-%d').date().isoformat()!=args.date
+                or args.date>=datetime.now(timezone(timedelta(hours=8))).date().isoformat()):
+            raise ValueError('售后快照需指定精确店铺和历史申请日，不与在线分页或任务选项混用')
+        result=saved_cases(args.date,args.store)
+        result.update(collection_mode='snapshot',source_requests_this_call=0,
+                      store_key=args.store,platform='jd')
+        print(json.dumps(result,ensure_ascii=False,allow_nan=False))
+        return 0
     if args.command=='capabilities':print(json.dumps(capabilities(),ensure_ascii=False,indent=2));return 0
     if args.command=='accounts':print(json.dumps({'stores':discover('jd')},ensure_ascii=False,indent=2));return 0
     if args.command=='doctor':

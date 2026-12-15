@@ -50,12 +50,14 @@ class Provider:
             'queryFieldIn':['charge','click','adPv','alipayInshopAmt','alipayInshopNum']},biz)
 
     def page(self,kind,day,offset):
+        # As in report-item --offset, keep pageNo fixed. Advancing both can
+        # skip rows or return an empty page before the official count is met.
         return self._report({'bizCode':'universalBP','fromRealTime':False,'source':'baseReport','from':'pcBaseReport',
             'byPage':True,'byPageWithoutCount':False,'totalTag':True,'needCountAccelerate':True,
             'rptType':'item_promotion' if kind=='item' else 'campaign',
             'queryDomains':['promotion' if kind=='item' else 'campaign'],
             'queryFieldIn':list(self.ali.REPORT_METRICS),'startTime':day,'endTime':day,'splitType':'day',
-            'effectEqual':15,'havingList':[],'pageSize':100,'pageNo':offset//100+1,'offset':offset,
+            'effectEqual':15,'havingList':[],'pageSize':100,'pageNo':1,'offset':offset,
             'orderField':self.plan_order if kind=='plan' else 'charge','orderBy':'desc','unifyType':'zhai'})
 
     def sales(self,day):

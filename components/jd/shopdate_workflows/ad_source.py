@@ -26,7 +26,7 @@ def merge_pages(pages,id_field):
         if response.get('info',{}).get('ok') is False:raise ValueError('广告接口业务失败。')
         data=response.get('data',{});count=data.get('count');rows=data.get('list')
         if type(count) is not int or count<0 or not isinstance(rows,list):raise ValueError('广告分页结构异常。')
-        if expected is not None and expected!=count:raise ValueError('广告分页官方总数发生变化，请刷新快照。')
+        if expected is not None and expected!=count:raise ValueError(f'广告分页官方总数发生变化（{id_field}，偏移 {raw_count}，本页 {len(rows)} 行，{expected} → {count}），请刷新快照。')
         expected=count;raw_count+=len(rows)
         for row in rows:
             identifier=row.get(id_field)
@@ -99,12 +99,18 @@ def acquire(provider,store,day,*,state=None,save=lambda state:None,category_limi
                 if not quality['complete']:raise ValueError('广告分页不完整或存在重复ID，请刷新快照；已停止后续类目查询。')
                 return rows,quality
         while len(pages)<200:
-            response=provider.page(kind,day,len(pages)*100)
-            _,quality=merge_pages([*pages,response],id_field)
+            offset=len(pages)*100
+            response=provider.page(kind,day,offset)
             verify_symc_identity(provider.identity(),store)
-            pages.append(response);save(state)
-            if quality['duplicate_ids']:raise ValueError('广告分页存在重复ID，请刷新快照；已停止追加分页。')
-            if not response['data']['list'] or sum(len(p['data']['list']) for p in pages)>=response['data']['count']:break
+            _,quality=merge_pages([*pages,response],id_field)
+            if quality['duplicate_ids']:
+                raise ValueError('广告分页存在重复ID，请刷新快照；已停止追加分页。')
+            if not response['data']['list'] and not quality['complete']:
+                raise ValueError(f"广告分页出现提前空页（{id_field}，偏移 {offset}，"
+                                 f"已获取 {quality['retrieved_rows']}/{quality['expected_rows']}），禁止全量归因。")
+            pages.append(response)
+            save(state)
+            if quality['retrieved_rows']>=quality['expected_rows']:break
         rows,quality=merge_pages(pages,id_field)
         if not quality['complete']:raise ValueError('广告分页不完整或存在重复ID，请刷新快照；已停止后续类目查询。')
         return rows,quality

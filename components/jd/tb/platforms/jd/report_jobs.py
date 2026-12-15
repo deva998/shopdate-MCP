@@ -162,7 +162,11 @@ def run_locked(job_id,day,store,command,product_id,weeks):
             report=collect(day,store,all_pages=True)
         elif command=='after-sales-list':
             from .after_sales import collect_all
-            report=collect_all(day,store)
+            def progress(counts):
+                write_json(folder()/(job_id+'.json'),{**record,'status':'running',
+                    'worker_lock':True,'pid':os.getpid(),'system_awake':power_state,
+                    'page_progress':counts})
+            report=collect_all(day,store,progress=progress)
         elif command=='refund-enrich':
             from .refund_enrichment import collect
             report=collect(day,store)
@@ -176,6 +180,9 @@ def run_locked(job_id,day,store,command,product_id,weeks):
         if command=='after-sales-list':
             data_status=report.get('data_status',data_status)
         result={**record,'status':'complete','data_status':data_status,'finished_at':datetime.now(timezone.utc).isoformat(),'report':report}
+        if command=='after-sales-list' and not report.get('whole_day_complete'):
+            result.update(status='failed',error_code=report.get('error_code'),
+                          error='；'.join(report.get('errors') or ['未通过售后整日覆盖校验']))
     except Exception as error:
         result={**record,'status':'failed','finished_at':datetime.now(timezone.utc).isoformat(),'error':str(error)}
     finally:awake.__exit__(None,None,None)

@@ -108,6 +108,15 @@ async function afterSalesNativeRead(input){
    let panels=await waitForPanels(320);
    if(!panels.length){startField.click();panels=await waitForPanels(4000);}
    else if(panels.length!==1)panels=await waitForPanels(4000);
+   if(!panels.length&&!started&&!diagnostic.target_requests){
+    // Recover a focus event lost while a background micro-app is mounting.
+    // Never retry a submitted query, guess between panels, or activate the tab.
+    startField.blur();
+    await new Promise(resolve=>setTimeout(resolve,200));
+    if(!visiblePanels().length)startField.focus();
+    panels=await waitForPanels(500);
+    if(!panels.length){startField.click();panels=await waitForPanels(2000);}
+   }
    if(panels.length!==1)throw new Error('售后申请日期日历未就绪或不唯一；匹配日历 '+panels.length+' 个');
    for(let pick=0;pick<2;pick++){
     if(panels.length!==1)throw new Error('售后日期选择过程中无法确认唯一日历');
@@ -139,8 +148,17 @@ async function afterSalesNativeRead(input){
  finally{clearTimeout(timer);if(XHR.prototype.open===wrappedOpen)XHR.prototype.open=open;if(XHR.prototype.send===wrappedSend)XHR.prototype.send=send;}
 }
 async function runJDAfterSalesJob(job){
- const input=afterSalesInput(job),created=[],deadline=Date.now()+50000;
- let failureCode='identity_unverified';
+ let infoLease,nextInfo;
+ const input=afterSalesInput(job),deadline=Date.now()+50000;
+ let failureCode='identity_unverified', owned;
+ // Close only a background report tab created by this job, never a user tab.
+ async function releaseOwned(id){
+  if(id==null)return;
+  try{
+   const t=await chrome.tabs.get(id);
+   if(!t.active&&!t.pinned&&isJDAfterSalesPage(t.url)&&!t.pendingUrl)await chrome.tabs.remove(id);
+  }catch(_){}
+ }
  async function execute(id,func,args=[],ms=6000){if(Date.now()>=deadline)throw new Error('售后后台任务总预算用尽');ms=Math.min(ms,deadline-Date.now());let timer;try{const r=await Promise.race([chrome.scripting.executeScript({target:{tabId:id},world:'MAIN',injectImmediately:true,func,args}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('售后页面执行超时：'+func.name)),ms);})]);const value=r?.[0]?.result;if(!value||value.error)throw Object.assign(new Error(value?.error||'售后页面没有返回'),{code:value?.error_code});return value;}finally{clearTimeout(timer);}}
  const store=job.expected_store.store_key;
  const pause=()=>new Promise(resolve=>setTimeout(resolve,200));
@@ -160,34 +178,54 @@ async function runJDAfterSalesJob(job){
   throw new Error('京麦自主售后查询控件未就绪；日期控件 '+(state?.fields??0)+' 个，查询按钮 '+(state?.buttons??0)+' 个');
  }
  try{
-  let info=(await chrome.tabs.query({url:JD_ORDER_SHOP_PAGE+'*'})).find(t=>!t.discarded&&t.status==='complete');
-  if(!info){info=await chrome.tabs.create({url:JD_ORDER_SHOP_PAGE,active:false});created.push(info.id);}
+  infoLease=await acquireJDInfo(store,job.probe_key+'-'+input.page_size,input.date,input.page);
+  const info=infoLease.tab;
   let merchant;for(let i=0;i<30&&Date.now()<deadline;i++){try{merchant=await execute(info.id,readJDOrderMerchant);break;}catch(_){await new Promise(r=>setTimeout(r,200));}}
   if(merchant?.store_key!==store)throw new Error('京麦店铺身份未核验或与指定商智店铺不符，请确认当前京麦账号');
+  await infoLease.check();
   failureCode='page_unready';
   const prior=jdAfterSalesSessions.get(store);
-  jdAfterSalesSessions.delete(store);
   let tab;
   if(input.page===1){
+   jdAfterSalesSessions.delete(store);
+   await releaseOwned(prior?.owned);
+   // A never-visible new tab can have mounted fields but no working date picker.
+   // Prefer a ready inactive list; never close a pre-existing page.
    const candidates=await chrome.tabs.query({url:JD_AFS_PAGE.split('?')[0]+'*'});
-   tab=candidates.filter(candidate=>!candidate.discarded&&!candidate.frozen&&isJDAfterSalesPage(candidate.url))
-    .sort((a,b)=>Number(!!b.active)-Number(!!a.active))[0];
-   // Keep report tabs open for subsequent sequential pages. Identity-only tabs are temporary.
-   if(!tab)tab=await chrome.tabs.create({url:JD_AFS_PAGE,active:false});
+   tab=candidates.filter(t=>!t.active&&!t.pinned&&!t.pendingUrl&&!t.discarded&&!t.frozen&&
+     t.status==='complete'&&isJDAfterSalesPage(t.url)).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0))[0];
+   if(!tab){
+    tab=await chrome.tabs.create({url:JD_AFS_PAGE,active:false});
+    if(input.page_size===100)owned=tab.id;
+   }
   }else{
-   if(!prior||prior.page!==input.page-1||prior.date!==input.date||prior.size!==input.page_size||prior.merchant!==merchant.merchant_id)
+   if(!prior||prior.epoch!==infoLease.epoch||prior.page!==input.page-1||prior.date!==input.date||prior.size!==input.page_size||prior.merchant!==merchant.merchant_id)
     throw Object.assign(new Error('售后分页会话已变化，请从第1页重新读取；不跳页'),{code:'pagination_failed'});
-   tab={id:prior.tab};
+   jdAfterSalesSessions.delete(store);
+   tab={id:prior.tab};owned=prior.owned;
   }
   tab=await ready(tab);
   failureCode='page_execution_failed';
-  const result=await execute(tab.id,afterSalesNativeRead,[input],33000);
+  if(tab.active)throw new Error('售后页面正在前台使用，已停止后台操作');
+  // Reserve time for the final merchant check and the bridge response.
+  const budget=Math.min(41000,deadline-Date.now()-3000);
+  if(budget<1000)throw new Error('售后页面准备超时');
+  const result=await execute(tab.id,afterSalesNativeRead,[input],budget);
   failureCode='identity_unverified';
   const after=await execute(info.id,readJDOrderMerchant);
   if(after.store_key!==merchant.store_key||after.merchant_id!==merchant.merchant_id)throw new Error('售后读取期间店铺改变');
-  jdAfterSalesSessions.set(store,{tab:tab.id,page:input.page,date:input.date,size:input.page_size,merchant:merchant.merchant_id});
+  await infoLease.check();
+  const total=JSON.parse(result.text).data?.totalNum;
+  if(!Number.isSafeInteger(total)||input.page*input.page_size<total){
+   if(input.page_size===100)nextInfo=input.page+1;
+   jdAfterSalesSessions.set(store,{epoch:infoLease.epoch,tab:tab.id,page:input.page,date:input.date,size:input.page_size,merchant:merchant.merchant_id,owned});
+   owned=undefined;
+  }
   return {...result,identity:{...after,merchant_identity_kind:merchant.kind,merchant_identity_anchor:JD_ORDER_SHOP_PAGE},source:'registered-api',transport:'registered-api',execution_page:tab.url};
- }catch(error){throw Object.assign(error,{code:error.code||failureCode});}
- finally{for(const id of created)try{await chrome.tabs.remove(id);}catch(_){}}
+ }catch(error){
+  if(error.code==='security_verification')owned=undefined;
+  throw Object.assign(error,{code:error.code||failureCode});
+ }
+ finally{await releaseOwned(owned);await infoLease?.release(nextInfo);}
 }
 if(typeof module!=='undefined')module.exports={afterSalesInput,afterSalesNativeRead,runJDAfterSalesJob};

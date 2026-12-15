@@ -303,15 +303,18 @@ test('JD read-only product filter fallback restores original scope when waiting 
 });
 
 test('JD after-sales opens the official tab and keeps the verified pagination session', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '../extension/jd-aftersales.js'), 'utf8');
+  const source = ['jd-orders.js','jd-aftersales.js'].map(file=>fs.readFileSync(path.join(__dirname,'../extension',file),'utf8')).join('\n');
   const page = 'https://shop.jd.com/jdm/trade/after-sale/independent-after-sale/list?tabCode=all';
   const info = 'https://shop.jd.com/jdm/seller/shop/information';
-  const tabs = new Map([[1, {id:1,url:info,status:'complete'}]]);
+  const tabs = new Map([[1, {id:1,url:info,status:'complete'}],
+    [42, {id:42,url:page,status:'complete',active:true}],
+    [43, {id:43,url:page,status:'complete',active:false,frozen:true}]]);
   const opened = [];
   const reads = [];
   const merchant = {store_key:'jd:mall:123',merchant_id:'fixture',kind:'fixture'};
+  let changeDuringRead=false, identityReads=0;
   const context = vm.createContext({
-    URL, setTimeout, clearTimeout, JD_ORDER_SHOP_PAGE:info,
+    URL, setTimeout, clearTimeout, JD_ORDER_SHOP_PAGE:info, whoIs:()=>({uid:'first'}),scopeCookies:async()=>[],
     readJDOrderMerchant() {},
     chrome:{
       tabs:{
@@ -329,9 +332,11 @@ test('JD after-sales opens the official tab and keeps the verified pagination se
         async executeScript({func,args}) {
           if (func.name === 'afterSalesNativeRead') {
             reads.push(args[0].page);
-            return [{result:{text:'{}',status:200}}];
+            if(changeDuringRead)merchant.merchant_id='other';
+            return [{result:{text:JSON.stringify({data:{totalNum:201}}),status:200}}];
           }
-          return [{result:func.name==='readJDOrderMerchant'?merchant:{ready:true}}];
+          if(func.name==='readJDOrderMerchant')identityReads++;
+          return [{result:func.name==='readJDOrderMerchant'?{...merchant}:{ready:true}}];
         },
       },
     },
@@ -340,14 +345,35 @@ test('JD after-sales opens the official tab and keeps the verified pagination se
   const job = {operation:'registered-api',probe_key:'after-sales-list',launch:page,
     expected_store:{platform:'jd',store_key:'jd:mall:123'},afs_date:'2026-12-14',
     afs_page:1,afs_page_size:100,requested_after:new Date().toISOString()};
+  await assert.rejects(context.runJDAfterSalesJob({...job,expected_store:{platform:'jd',store_key:'jd:mall:456'}}),/店铺身份/);
+  assert.equal(reads.length,0);
+  assert.equal(opened.length,0);
+  identityReads=0;
   assert.equal((await context.runJDAfterSalesJob(job)).execution_page,page);
   assert.equal((await context.runJDAfterSalesJob({...job,afs_page:2})).execution_page,page);
+  assert.equal(identityReads,4);
   await assert.rejects(context.runJDAfterSalesJob({...job,afs_page:3,afs_date:'2026-12-13'}), /分页会话/);
   assert.deepEqual(reads,[1,2]);
   assert.equal(opened.length,1);
   assert.equal(opened[0].url,page);
   assert.equal(opened[0].active,false);
   assert.equal(tabs.has(2),true);
+  await context.runJDAfterSalesJob({...job,afs_page:3});
+  assert.equal(tabs.has(2),false);
+  assert.equal(tabs.has(42)&&tabs.has(43),true);
+  await context.runJDAfterSalesJob(job);
+  tabs.get(2).active=true;
+  await assert.rejects(context.runJDAfterSalesJob({...job,afs_page:2}), /前台/);
+  assert.equal(tabs.has(2),true);
+  assert.deepEqual(reads,[1,2,3,1]);
+  changeDuringRead=true;
+  await assert.rejects(context.runJDAfterSalesJob(job),/读取期间店铺改变/);
+  changeDuringRead=false;
+  tabs.get(43).frozen=false;
+  const count=opened.length;
+  for(const afs_page of [1,2,3])await context.runJDAfterSalesJob({...job,afs_page});
+  assert.equal(opened.length,count);
+  assert.equal(tabs.has(43),true);
 });
 
 test('JD after-sales opens the focused calendar and ignores an unrelated visible picker', async () => {
@@ -430,4 +456,103 @@ test('JD native product diagnostics separate missing requests, scope, metrics, a
   assert.equal(classify({seen:1,matched:0}),'request_scope_mismatch');
   assert.equal(classify({seen:1,matched:0,closest:{missingIndicators:['amount']}}),'indicators_unverified');
   assert.equal(classify({seen:1,matched:1}),'response_timeout');
+});
+
+test('JD merchant information page is scoped to store, operation, date and page, never identity values',async()=>{
+  const code=fs.readFileSync(path.join(__dirname,'../extension/jd-orders.js'),'utf8');
+  const tabs=new Map(),removed=[];
+  let id=0,account='first';
+  const context=vm.createContext({setTimeout,clearTimeout,
+    scopeCookies:async()=>[{session:Math.random()}],whoIs:()=>({uid:account}),chrome:{
+    tabs:{
+      get:async key=>tabs.get(key),
+      remove:async key=>{removed.push(key);tabs.delete(key);},
+      create:async options=>{assert.equal(options.active,false);const t={id:++id,...options,status:'complete'};tabs.set(id,t);return t;},
+      query:async()=>[...tabs.values()],
+    }}});
+  vm.runInContext(code,context);
+  const get=(store,page,kind='afs',date='2026-12-14')=>context.acquireJDInfo(store,kind,date,page);
+  for(let page=1;page<=11;page++){
+    const entry=await get('jd:mall:1',page);
+    assert.equal(entry.tab.id,1);
+    await entry.check();
+    await entry.release(page===11?null:page+1);
+  }
+  assert.deepEqual(removed,[1]);
+  await (await get('jd:mall:1',1)).release(2);
+  const other=await get('jd:mall:2',2);
+  assert.equal(other.tab.id,3);
+  account='second';
+  await assert.rejects(other.check(),/会话已变化/);
+  await other.release(3);
+  assert.equal(tabs.size,0);
+  await (await get('jd:mall:2',1)).release(2);
+  const order=await get('jd:mall:2',2,'order');
+  assert.equal(order.tab.id,5);
+  await order.release(3);
+  const later=await get('jd:mall:2',3,'order','2026-12-15');
+  assert.equal(later.tab.id,6);
+  later.tab.active=true;
+  await later.release();
+  assert.equal(tabs.size,1);
+});
+
+test('JD temporary product page cannot cross stores or take over a user tab',async()=>{
+  const page='https://jdsz.jd.com/szweb/view/product/productDetail.html';
+  const tabs=new Map([[1,{id:1,url:page}],[2,{id:2,url:page,active:true}]]);
+  const context=vm.createContext({setTimeout,clearTimeout,chrome:{tabs:{
+    get:async id=>tabs.get(id),remove:async id=>tabs.delete(id)
+  }}});
+  for(const file of ['jd-orders.js','jd-worker.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../extension',file),'utf8'),context);
+  context.retainProductPage('a',page,1);
+  assert.equal((await context.takeProductPage('a',page)).id,1);
+  context.retainProductPage('a',page,1);
+  assert.equal(await context.takeProductPage('b',page),null);
+  assert.equal(tabs.has(1),false);
+  context.retainProductPage('a',page,2);
+  assert.equal(await context.takeProductPage('a',page),null);
+  assert.equal(tabs.has(2),true);
+});
+
+test('JD order allows only the observed null outerId and rejects filtered or wrong-merchant returns',async()=>{
+  const src=fs.readFileSync(path.join(__dirname,'../extension/jd-orders.js'),'utf8');
+  const url='https://sff.jd.com/api?v=1.0&appId=COCX0HBWR4BA7RDVDBIQ&api=dsm.order.bff.orderListBffService.queryOrderPage';
+  const body=fs.readFileSync(path.join(__dirname,'../extension/order-template.json'),'utf8');
+  const day='2026-12-14';
+  const template=JSON.parse(body);
+  Object.assign(template.request.data,{current:2,orderCreateTimeBegin:day+' 00:00:00',orderCreateTimeEnd:day+' 23:59:59'});
+  let extra,merchant='123',sent;
+  class XHR {
+    open(){}
+    addEventListener(_,fn){this.cb=fn;}
+    send(value){
+      sent=value;
+      this.status=200;
+      this.responseText=JSON.stringify({code:200,data:{venderId:merchant,total:0,results:[]}});
+      setImmediate(()=>this.cb?.());
+    }
+  }
+  const next={getAttribute:()=>null,click(){
+    const input=structuredClone(template);
+    Object.assign(input.request.data,extra);
+    const xhr=new XHR();
+    xhr.open('POST',url);
+    xhr.send(JSON.stringify(input));
+  }};
+  const context=vm.createContext({URL,XMLHttpRequest:XHR,TextEncoder,crypto:require('node:crypto').webcrypto,
+    setTimeout:(fn)=>setTimeout(fn,50),clearTimeout,location:{origin:'https://shop.jd.com',pathname:'/jdm/trade/orders/order-list'},
+    document:{querySelectorAll:()=>[{value:day+' 00:00:00'},{value:day+' 23:59:59'}],
+      querySelector:sel=>sel==='.jd-pagination__sizes'?{textContent:'50条/页'}:next}});
+  vm.runInContext(src,context);
+  const run=()=>context.orderNativeRead({page:2,date:day,url,body:JSON.stringify(template),merchant_id:'123'});
+  for(extra of [{},{outerId:null}]){
+    const result=await run();
+    assert.equal(result.status,200,result.error);
+    assert.equal(JSON.parse(sent).request.data.outerId,extra.outerId);
+  }
+  for(extra of [{outerId:'test'},{outerId:''},{unregistered:null},{current:1},{outerId:null,pageSize:10}]){
+    assert.match((await run()).error,/未收到精确匹配/);
+  }
+  extra={outerId:null};merchant='456';
+  assert.match((await run()).error,/商家与官方店铺映射不符/);
 });
