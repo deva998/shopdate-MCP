@@ -153,6 +153,8 @@ def make_client(plat: Platform) -> Client:
 def release(client: Client) -> None:
     """用完一个经插件取数的客户端就关掉它的本机服务。插件一次只服务一个本机服务，
     同一个命令里要换另一个平台取数（如 tb 1688 doctor 先查订单再查生意参谋）时，必须先关掉前一个。"""
+    if getattr(client, "_defer_release", False):
+        return
     server = getattr(client, "_bridge_server", None)
     if server is not None:
         server.stop()

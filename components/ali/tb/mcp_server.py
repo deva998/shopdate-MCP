@@ -224,7 +224,7 @@ def _json_summary(raw: str) -> tuple[str, str] | None:
     return stripped, summary
 
 
-def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
+def deliver(title: str, code: int, out: str, err: str, *, slug: str, save_result=None) -> str:
     """拼出交回给 AI 的文字；太长就整份存文件（合法 JSON 存 .json 并返回结构摘要），退出码不是 0 时按出错交回。"""
     text = out.strip()
     err_text = err.strip()
@@ -246,6 +246,10 @@ def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
             path = folder / f"{stamp}.txt"
             path.write_text(text, encoding="utf-8")
             text = text[:HEAD] + f"\n\n……输出共 {len(text)} 字，太长，只给了开头。完整内容在：{path}"
+        if code == 0 and save_result is not None:
+            result_id = save_result(path)
+            if result_id:
+                text += f"\n用同一 MCP 的 read_result(result_id='{result_id}') 分页回读，无需再次取数。"
     text = f"$ {title}\n" + (text or "（没有输出）")
     if code != 0:
         raise ToolError(text + f"\n\n（退出码 {code}）")
@@ -274,7 +278,7 @@ def guides() -> dict[str, tuple[str, str]]:
     return {(f"{name}（{title}）" if seen[name] > 1 else name): body for name, title, body in found}
 
 
-def build(*, item_scenario=None, shared_reads=None, overview_cache=None) -> MCPServer:
+def build(*, item_scenario=None, shared_reads=None, overview_cache=None, render=deliver) -> MCPServer:
     # 工具里给 AI 看的错误一律用 ToolError：别的异常 SDK 只回「Error executing tool」，原因会被藏起来
     names = available()
     label = "、".join(display(n) for n in names)
@@ -283,7 +287,7 @@ def build(*, item_scenario=None, shared_reads=None, overview_cache=None) -> MCPS
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
     plat_doc = f"平台：{'、'.join(f'{n}（{display(n)}）' for n in names)}" + ("，只有一个时可以不填。" if len(names) == 1 else "。")
     help_cache: dict[tuple[str, str], str] = {}
-    from .verified_reads import historical_read
+    from .verified_reads import bound_read, historical_read
     from .home_table_reuse import HomeTableReuse, raw_home_window, report_baseline
     home_tables = overview_cache if overview_cache is not None else HomeTableReuse()
 
@@ -292,7 +296,7 @@ def build(*, item_scenario=None, shared_reads=None, overview_cache=None) -> MCPS
     async def doctor(platform: str = "") -> str:
         p = pick(platform)
         code, out, err = await doctor_diagnostics(p)
-        return deliver(f"tb {p} doctor", code, out, err, slug=f"{p}-doctor")
+        return render(f"tb {p} doctor", code, out, err, slug=f"{p}-doctor")
 
     @mcp.tool(description="命令目录：不带 command 时列出这个平台能读的全部数据（每条命令一句说明）；"
                           "带上 command 时给出这条命令的参数说明。运行命令前不确定参数就先看这里。" + plat_doc,
@@ -304,7 +308,7 @@ def build(*, item_scenario=None, shared_reads=None, overview_cache=None) -> MCPS
             return help_cache[key]
         argv = [p, command, "--help"] if command else [p, "--help"]
         code, out, err = await execute(tb_argv(*argv), timeout=60)
-        rendered = deliver("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
+        rendered = render("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
         help_cache[key] = rendered
         return rendered
 
@@ -323,8 +327,15 @@ def build(*, item_scenario=None, shared_reads=None, overview_cache=None) -> MCPS
         if "--execute" in args:
             raise ToolError("带 --execute 的是修改店铺的操作，不能通过 AI 运行。请在终端里自己确认后运行。")
         if store:
-            if not re.fullmatch(r"sycm:account:[0-9]+", store) or not historical_read(p, command, args):
-                raise ToolError("店铺绑定共享适用于登记的历史只读查询，须传明确日期与店铺。")
+            if not re.fullmatch(r"sycm:account:[0-9]+", store):
+                raise ToolError("请传入 account list 返回的天猫店铺键。")
+            if p == "sycm" and command in {"market-catalog", "module-catalog", "business-catalog"}:
+                # This catalog is package metadata and contains no store data.
+                code, out, err = await execute(tb_argv(p, command, *args))
+                return render(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
+            if not bound_read(p, command, args):
+                raise ToolError("该命令不支持指定天猫店铺键或请求参数。")
+            share = historical_read(p, command, args)
             days = raw_home_window(p, command, args, store)
             if days:
                 async def fetch(start, end):
@@ -349,10 +360,10 @@ def build(*, item_scenario=None, shared_reads=None, overview_cache=None) -> MCPS
             else:
                 argv = tb_argv("verified-read", p, store, command, *args)
                 code, out, err = await (shared_reads.run(execute, argv)
-                                        if shared_reads and not refresh else execute(argv))
+                                        if shared_reads and share and not refresh else execute(argv))
         else:
             code, out, err = await execute(tb_argv(p, command, *args))
-        return deliver(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
+        return render(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
 
     @mcp.tool(description="切换账号（账号存在用户浏览器的取数桥插件里）：action=list 列出已有账号、当前登录身份及天猫工作流 store_key；"
                           "action=use 换成存过的某个账号（name 填 list 里的名字）；action=save 把浏览器里现在登录的账号存下来（name 是起的名字）；"
@@ -372,7 +383,7 @@ def build(*, item_scenario=None, shared_reads=None, overview_cache=None) -> MCPS
         code, out, err = await execute(tb_argv(*argv), timeout=180)
         if action != "list":
             home_tables.clear()
-        return deliver("tb " + " ".join(argv), code, out, err, slug=f"account-{action}")
+        return render("tb " + " ".join(argv), code, out, err, slug=f"account-{action}")
 
     @mcp.tool(name="modules", description="工具模块：action=list 列出全部工具、哪些打开了；action=enable 打开 names 里的工具，没装的会自动下载（要先征得用户同意）。"
                           "打开后要用户完全退出再重开 AI 助手才能用到新工具。",
@@ -384,7 +395,7 @@ def build(*, item_scenario=None, shared_reads=None, overview_cache=None) -> MCPS
         if action == "enable" and not names:
             raise ToolError("要打开哪些工具？names 填模块名，如 [\"alimama\"]。")
         code, out, err = await execute(tb_argv(*argv), timeout=60)
-        return deliver("tb " + " ".join(argv), code, out, err, slug=f"modules-{action}")
+        return render("tb " + " ".join(argv), code, out, err, slug=f"modules-{action}")
 
     @mcp.tool(description="分析方法：做整份报告（日检、周复盘、单品诊断、测款、退货归因等）时优先用 shopdate-analysis；缺少 Skill 或需核对接口细节时查本指南。不带 topic 列出全部主题；"
                           "带 topic 给出这个主题的取数步骤、计算方法和报告格式。",

@@ -223,7 +223,7 @@ async def resolve_unique_jd_store(execute_fn=None) -> tuple[str, str]:
     raise ToolError(f"当前检测到多个京东店铺（{choices}），必须明确指定 store 参数以防串店。")
 
 
-def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
+def deliver(title: str, code: int, out: str, err: str, *, slug: str, save_result=None) -> str:
     """拼出交回给 AI 的文字；太长就整份存文件（合法 JSON 存 .json 并返回结构摘要），退出码不是 0 时按出错交回。"""
     text = out.strip()
     err_text = err.strip()
@@ -245,6 +245,10 @@ def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
             path = folder / f"{stamp}.txt"
             path.write_text(text, encoding="utf-8")
             text = text[:HEAD] + f"\n\n……输出共 {len(text)} 字，太长，只给了开头。完整内容在：{path}"
+        if code == 0 and save_result is not None:
+            result_id = save_result(path)
+            if result_id:
+                text += f"\n用同一 MCP 的 read_result(result_id='{result_id}') 分页回读，无需再次取数。"
     text = f"$ {title}\n" + (text or "（没有输出）")
     if code != 0:
         raise ToolError(text + f"\n\n（退出码 {code}）")
@@ -273,7 +277,7 @@ def guides() -> dict[str, tuple[str, str]]:
     return {(f"{name}（{title}）" if seen[name] > 1 else name): body for name, title, body in found}
 
 
-def build() -> MCPServer:
+def build(*, render=deliver) -> MCPServer:
     # 工具里给 AI 看的错误一律用 ToolError：别的异常 SDK 只回「Error executing tool」，原因会被藏起来
     names = available()
     label = "、".join(display(n) for n in names)
@@ -290,7 +294,7 @@ def build() -> MCPServer:
     async def doctor(platform: str = "", store: str = "") -> str:
         p = pick(platform)
         code, out, err = await doctor_diagnostics(p, store)
-        return deliver(f"tb {p} doctor", code, out, err, slug=f"{p}-doctor")
+        return render(f"tb {p} doctor", code, out, err, slug=f"{p}-doctor")
 
     @mcp.tool(description="命令目录：不带 command 时列出这个平台能读的全部数据（每条命令一句说明）；"
                           "带上 command 时给出这条命令的参数说明。运行命令前不确定参数就先看这里。" + plat_doc,
@@ -302,7 +306,7 @@ def build() -> MCPServer:
             return help_cache[key]
         argv = [p, command, "--help"] if command else [p, "--help"]
         code, out, err = await execute(tb_argv(*argv), timeout=60)
-        rendered = deliver("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
+        rendered = render("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
         help_cache[key] = rendered
         return rendered
 
@@ -345,7 +349,7 @@ def build() -> MCPServer:
             code, out, err = await reads.run(execute, argv)
         else:
             code, out, err = await execute(argv)
-        rendered = deliver(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
+        rendered = render(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
         if auto_bound_label:
             return f"（已自动绑定当前唯一京东店铺：{auto_bound_label}）\n" + rendered
         return rendered
@@ -355,7 +359,7 @@ def build() -> MCPServer:
         platform=pick(platform)
         params=['stores','list','--platform',platform]
         code,out,err=await execute(tb_argv(*params),timeout=30)
-        return deliver('tb '+' '.join(params),code,out,err,slug='stores-'+platform)
+        return render('tb '+' '.join(params),code,out,err,slug='stores-'+platform)
 
     @mcp.tool(description="分析方法：做整份报告（日检、周复盘、单品诊断、测款、退货归因等）时优先用 shopdate-analysis；缺少 Skill 或需核对接口细节时查本指南。不带 topic 列出全部主题；"
                           "带 topic 给出这个主题的取数步骤、计算方法、报告格式和已验证范围/剩余缺口；topic=完整指南返回全文。",

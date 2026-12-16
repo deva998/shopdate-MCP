@@ -11,6 +11,25 @@ COMMANDS = {
     "alimama": {"scene-summary"},
 }
 
+# These fixed, read-only commands can bind to a store but never share results.
+BOUND_ONLY = {
+    "sycm": {
+        "business-query", "shop-source-tree", "module-query", "market-query",
+        "market-deep", "item-detail", "item-flow-source", "item-sku-list",
+        "traffic-overview", "traffic-trend",
+    },
+    "alimama": {"scene-daily"},
+}
+
+
+def bound_read(platform, command, args):
+    if command not in BOUND_ONLY.get(platform, ()) and command not in COMMANDS.get(platform, ()):
+        return False
+    return not any(
+        arg.split("=", 1)[0] in {"--out", "--output", "--execute", "--mode", "-o", "-h", "--help"}
+        for arg in args
+    )
+
 
 def historical_read(platform, command, args):
     if command not in COMMANDS.get(platform, ()):
@@ -36,8 +55,8 @@ def historical_read(platform, command, args):
 
 def main(argv):
     platform, store, command, *args = argv
-    if not re.fullmatch(r"sycm:account:[0-9]+", store) or not historical_read(platform, command, args):
-        print("明确店铺和历史日期后可共享登记的只读取数。", file=sys.stderr)
+    if not re.fullmatch(r"sycm:account:[0-9]+", store) or not bound_read(platform, command, args):
+        print("该命令不支持指定天猫店铺键或请求参数。", file=sys.stderr)
         return 1
     from .core import accounts, modules, transport
     if platform not in modules.enabled():
@@ -65,6 +84,7 @@ def main(argv):
         if server is None:
             raise ValueError("核验店铺身份需要运行中的 Chrome 数据桥。")
         verify(server)
+        client._defer_release = True
         with redirect_stdout(StringIO()) as output:
             parsed.func(parsed)
         verify(server)
@@ -75,4 +95,5 @@ def main(argv):
         return 1
     finally:
         if client is not None:
+            client._defer_release = False
             transport.release(client)
