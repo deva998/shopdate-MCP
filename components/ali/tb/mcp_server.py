@@ -249,7 +249,11 @@ def deliver(title: str, code: int, out: str, err: str, *, slug: str, save_result
         if code == 0 and save_result is not None:
             result_id = save_result(path)
             if result_id:
-                text += f"\n用同一 MCP 的 read_result(result_id='{result_id}') 分页回读，无需再次取数。"
+                if path.suffix == ".txt":
+                    text += (f"\n用同一 MCP 的 read_result(result_id='{result_id}', offset=0) 按字符分页回读，"
+                             "下一页使用返回的 next_offset，无需再次取数。")
+                else:
+                    text += f"\n用同一 MCP 的 read_result(result_id='{result_id}') 分页回读，无需再次取数。"
     text = f"$ {title}\n" + (text or "（没有输出）")
     if code != 0:
         raise ToolError(text + f"\n\n（退出码 {code}）")
@@ -336,7 +340,7 @@ def build(*, item_scenario=None, shared_reads=None, overview_cache=None, render=
             if not bound_read(p, command, args):
                 raise ToolError("该命令不支持指定天猫店铺键或请求参数。")
             share = historical_read(p, command, args)
-            days = raw_home_window(p, command, args, store)
+            days = raw_home_window(p, command, args, store) if share else None
             if days:
                 async def fetch(start, end):
                     argv = tb_argv("verified-read", p, store, command, "--date", start,

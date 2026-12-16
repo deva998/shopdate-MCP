@@ -8,6 +8,7 @@ class View:
     limit: int
     fields: tuple[str, ...] = ()
     offset: int = 0
+    end_offset: int | None = None
 
 
 VIEWS = {
@@ -25,7 +26,7 @@ VIEWS = {
         "official_total": View(("data", "recordCount"), 1),
     },
     "sycm-refund-item-list": {
-        "top_reasons": View(("data", "dataSource"), 4),
+        "top_reasons": View(("data", "dataSource"), 4, end_offset=4),
         "remaining_items": View(("data", "dataSource"), 20,
                                 ("itemId", "itemName", "itemCaseEndSucAmt", "itemCaseEndSucCnt"), offset=4),
         "official_total": View(("data", "count"), 1),

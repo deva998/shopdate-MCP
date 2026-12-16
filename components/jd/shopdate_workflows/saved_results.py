@@ -29,7 +29,9 @@ class SavedResults:
         return token
 
     def review_hint(self, result_id):
-        kind = self.files[result_id][3]
+        path, _, _, kind = self.files[result_id]
+        if path.suffix != ".json":
+            return ""
         views = VIEWS.get(kind, ())
         if not views:
             return ""
@@ -40,14 +42,20 @@ class SavedResults:
     def read_review(self, result_id, name, offset=None, limit=None):
         if result_id not in self.files:
             raise ToolError("结果编号无效或已失效，请使用本次服务返回的 result_id。")
-        view = VIEWS.get(self.files[result_id][3], {}).get(name)
+        path, _, _, kind = self.files[result_id]
+        if path.suffix != ".json":
+            raise ToolError("文本结果仅支持字符偏移。")
+        view = VIEWS.get(kind, {}).get(name)
         if view is None:
             raise ToolError("该结果没有这个复盘视图，请使用它返回的视图名或显式 JSON 路径。")
-        page = self.read(result_id, view.path, view.offset if offset is None else offset,
-                         view.limit if limit is None else limit, view.fields)
+        start = view.offset if offset is None else offset
+        if type(start) is int and 0 <= start < view.offset:
+            raise ToolError("偏移不能早于该复盘视图起点。")
+        page = self.read(result_id, view.path, start, view.limit if limit is None else limit,
+                         view.fields, end_offset=view.end_offset)
         return {"review_view": name, **page}
 
-    def read(self, result_id, key_path, offset, limit, fields):
+    def read(self, result_id, key_path, offset, limit, fields, *, end_offset=None):
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
             raise ToolError("offset 须为非负整数，limit 须为 1 至 100。")
         if len(key_path) > 20 or len(fields) > 30:
@@ -91,6 +99,8 @@ class SavedResults:
 
         if isinstance(value, (dict, list)):
             pairs = list(value.items()) if isinstance(value, dict) else value
+            if end_offset is not None:
+                pairs = pairs[:end_offset]
             page = {} if isinstance(value, dict) else []
             count = 0
             encoded_chars = 0

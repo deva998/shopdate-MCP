@@ -1,9 +1,11 @@
 """Readback and store binding regressions. No browser or store calls."""
 import asyncio
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 import json
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -29,6 +31,124 @@ else:
     STORE = "sycm:account:123"
 
     class ReadbackTests(unittest.IsolatedAsyncioTestCase):
+        async def test_today_home_table_rechecks_identity_on_every_call(self):
+            from shopdate_workflows.concurrent_reads import ConcurrentReads
+            from tb.home_table_reuse import HomeTableReuse
+
+            today = datetime.now(timezone(timedelta(hours=8))).date()
+            yesterday = today - timedelta(days=1)
+            dates = [day.isoformat() for day in (yesterday, today)]
+            active_uid = "123"
+            checks = []
+            reads = []
+            cache = HomeTableReuse()
+
+            def account_check(server, action):
+                self.assertFalse(server.closed)
+                checks.append(active_uid)
+                return {"current": {"taobao": {"loggedIn": True, "uid": active_uid}}}
+
+            def acquire():
+                bridge = SimpleNamespace(closed=False)
+                bridge.stop = lambda: setattr(bridge, "closed", True)
+                return SimpleNamespace(client=SimpleNamespace(_bridge_server=bridge))
+
+            def collect(_):
+                reads.append(1)
+                fields = {key: {"value": len(reads)} for key in
+                          ("payAmt", "netPaymentAmount", "uv", "payByrCnt", "payRate", "payPct")}
+                print(json.dumps({"data": {day: fields for day in dates}}))
+
+            async def execute(argv):
+                self.assertEqual(argv[3:7], ["verified-read", "sycm", STORE, "home-table"])
+                with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                    code = verified_reads.main(argv[4:])
+                return code, out.getvalue(), err.getvalue()
+
+            parser = SimpleNamespace(parse_args=lambda _: SimpleNamespace(func=collect))
+            with patch.object(mcp_server, "execute", execute), \
+                 patch.object(cli, "load_taobao_cookies", side_effect=acquire), \
+                 patch.object(cli, "build_parser", return_value=parser), \
+                 patch.object(accounts, "_ask", side_effect=account_check), \
+                 patch.object(modules, "enabled", return_value=["sycm"]):
+                server = mcp_server.build(shared_reads=ConcurrentReads(), overview_cache=cache)
+                request = {"platform": "sycm", "store": STORE, "command": "home-table",
+                           "args": ["--date", dates[0], "--end-date", dates[1], "--raw"]}
+                for number in (1, 2):
+                    result = await server.call_tool("run", request)
+                    data, _ = json.JSONDecoder().raw_decode(result.content[0].text.split("\n", 1)[1])
+                    self.assertEqual(data["data"][dates[1]]["payAmt"]["value"], number)
+                self.assertEqual(checks, ["123"] * 4)
+                self.assertFalse(cache.rows)
+                active_uid = "456"
+                with self.assertRaisesRegex(ToolError, "登录身份与指定 store_key 不符"):
+                    await server.call_tool("run", request)
+                self.assertEqual(checks, ["123"] * 4 + ["456"])
+                self.assertEqual(len(reads), 2)
+
+        async def test_large_text_only_advertises_text_pagination(self):
+            payload = "成交走势 12345\n" * 3000
+
+            async def execute(_argv):
+                return 0, payload, ""
+
+            with TemporaryDirectory() as temp, patch.object(mcp_server, "state_root", return_value=Path(temp)), \
+                 patch.object(mcp_server, "execute", execute), patch.object(mcp_server, "build", mcp_server.build):
+                install("symc")
+                server = mcp_server.build()
+                result = await server.call_tool("run", {"platform": "sycm", "command": "home-table"})
+                text = result.content[0].text
+                self.assertTrue("按字符分页回读" in text)
+                self.assertNotIn("review_view", text)
+                token = re.search(r"result_id='([a-f0-9]+)'", text)[1]
+                with self.assertRaisesRegex(ToolError, "文本结果仅支持字符偏移"):
+                    await server.call_tool("read_result", {"result_id": token, "review_view": "sales"})
+                first = await server.call_tool("read_result", {"result_id": token, "limit": 1})
+                page = json.loads(first.content[0].text)
+                saved_bytes = next(Path(temp).glob("mcp-output/*.txt")).read_bytes().decode("utf-8")
+                self.assertEqual(saved_bytes.replace("\r\n", "\n"), payload.strip())
+                self.assertEqual(page["data"], saved_bytes[:100])
+                following = await server.call_tool("read_result", {"result_id": token, "limit": 1,
+                                                                    "offset": page["next_offset"]})
+                self.assertEqual(json.loads(following.content[0].text)["data"], saved_bytes[100:200])
+
+        async def test_refund_head_and_remaining_views_do_not_overlap(self):
+            rows = [{"itemId": str(i), "itemName": "款" * 1200, "itemCaseEndSucAmt": i} for i in range(20)]
+
+            async def execute(_argv):
+                return 0, json.dumps({"data": {"dataSource": rows, "count": 4996}}, ensure_ascii=False), ""
+
+            with TemporaryDirectory() as temp, patch.object(mcp_server, "state_root", return_value=Path(temp)), \
+                 patch.object(mcp_server, "execute", execute), patch.object(mcp_server, "build", mcp_server.build):
+                install("symc")
+                server = mcp_server.build()
+                result = await server.call_tool("run", {"platform": "sycm", "command": "refund-item-list"})
+                token = re.search(r"result_id='([a-f0-9]+)'", result.content[0].text)[1]
+
+                async def read(name, **params):
+                    result = await server.call_tool("read_result", {"result_id": token, "review_view": name, **params})
+                    return json.loads(result.content[0].text)
+
+                first = await read("top_reasons", limit=2)
+                self.assertEqual(first["next_offset"], 2)
+                last = await read("top_reasons", offset=first["next_offset"], limit=100)
+                self.assertIsNone(last["next_offset"])
+                self.assertEqual(last["total"], 4)
+                self.assertEqual([r["itemId"] for r in first["data"] + last["data"]], ["0", "1", "2", "3"])
+                self.assertEqual((await read("top_reasons", offset=4))["data"], [])
+                with self.assertRaisesRegex(ToolError, "视图起点"):
+                    await read("remaining_items", offset=0)
+                rest = []
+                page = await read("remaining_items")
+                while True:
+                    rest.extend(r["itemId"] for r in page["data"])
+                    offset = page["next_offset"]
+                    if offset is None:
+                        break
+                    page = await read("remaining_items", offset=offset)
+                self.assertEqual(rest, [str(i) for i in range(4, 20)])
+                self.assertEqual((await read("official_total"))["data"], 4996)
+
         async def test_normal_run_advertises_review_views_with_full_pagination(self):
             import re
             rows = [{"itemId": {"value": str(n)}, "payAmt": n, "payItmCnt": n,
