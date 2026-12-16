@@ -78,8 +78,10 @@ def _browser_running() -> bool | None:
     """Chrome 或 Edge 开着没有。查不了（没权限等）返回 None，不下结论。"""
     try:
         if os.name == "nt":
-            out = subprocess.run(["tasklist", "/NH"], capture_output=True, text=True, timeout=5).stdout.lower()
-            return "chrome.exe" in out or "msedge.exe" in out
+            # tasklist uses the Windows console code page, even in UTF-8 Python.
+            result = subprocess.run(["tasklist", "/NH"], capture_output=True, timeout=5, check=True)
+            output = result.stdout.lower()
+            return b"chrome.exe" in output or b"msedge.exe" in output
         out = subprocess.run(["ps", "-axo", "comm"], capture_output=True, text=True, timeout=5).stdout
         return any(x in out for x in ("Google Chrome", "Microsoft Edge", "/chrome", "chromium"))
     except Exception:
@@ -151,6 +153,8 @@ def make_client(plat: Platform) -> Client:
 def release(client: Client) -> None:
     """用完一个经插件取数的客户端就关掉它的本机服务。插件一次只服务一个本机服务，
     同一个命令里要换另一个平台取数（如 tb 1688 doctor 先查订单再查生意参谋）时，必须先关掉前一个。"""
+    if getattr(client, "_defer_release", False):
+        return
     server = getattr(client, "_bridge_server", None)
     if server is not None:
         server.stop()

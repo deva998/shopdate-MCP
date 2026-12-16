@@ -107,6 +107,7 @@ async function runJDNativeJob(job,options={}) {
       if((await step('source-count')).count<=2){await step('sources');await settle();}
     }
     let captureDiagnostics;
+    const captureStarted=Date.now();
     while(Date.now()-started<120000){
       const response=await execute(tab.id,jdNativeObserver,[{...input,op:'read'}]);
       if(response.error)throw Object.assign(new Error(response.error),{code:response.error_code});
@@ -117,6 +118,11 @@ async function runJDNativeJob(job,options={}) {
         if(!sameStore(job.expected_store,after) || !sameStore(job.expected_store,response.result.identity))throw Object.assign(new Error('取数期间店铺变化'),{code:'identity_unverified'});
         handedOff=true;
         return {...response.result,source_dictionary:dictionary,temporary_tab:createdTab?.id || null,identity:{...after,tab_id:tab.id},query_actions:actions,transport:'background-native'};
+      }
+      if(isProduct && Date.now()-captureStarted>=8000 && !captureDiagnostics?.matched &&
+         captureDiagnostics?.emptyScopedIndicators>=2){
+        throw Object.assign(new Error('目标商品报表请求的指标列表为空，请检查指标配置。需要完整数据时可使用官方商品导出。'),
+          {code:'indicators_unverified'});
       }
       await delay(300);
     }

@@ -433,21 +433,41 @@ def fetch_refund_all_list(*, start_date: str, end_date: str,
 
 def fetch_all_refunds(*, start_date: str, end_date: str,
                       query_type: str = "caseEnd",
-                      cookies: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """分页拉完整退款明细；按 caseId 去重。"""
+                      cookies: dict[str, str] | None = None,
+                      budget_seconds: int = 90, max_pages: int = 100) -> dict[str, Any]:
+    """Only publish the refund breakdown after verifying the full page set."""
+    deadline = time.monotonic() + budget_seconds
     cookies = cookies or load_taobao_cookies()
     rows: list[dict[str, Any]] = []
     page_no, page_size, total = 1, 100, None
+    stop_reason = None
     while total is None or len(rows) < total:
+        if page_no > max_pages or time.monotonic() >= deadline:
+            stop_reason = 'page_budget' if page_no > max_pages else 'time_budget'
+            break
         payload = fetch_refund_all_list(
             start_date=start_date, end_date=end_date, query_type=query_type,
             page_no=page_no, page_size=page_size, cookies=cookies,
         )
-        data = payload.get("data") or {}
-        batch = data.get("dataSource") or []
-        total = int(data.get("count") or 0)
-        rows.extend(r for r in batch if isinstance(r, dict))
-        if not batch or len(rows) >= total:
+        data = payload.get("data")
+        if not isinstance(data, dict) or payload.get('code',0) != 0:
+            raise ValueError('退款明细响应失败')
+        batch = data.get("dataSource")
+        count = data.get("count")
+        if type(count) is not int or count < 0 or not isinstance(batch,list):
+            raise ValueError('退款明细未返回可核验的总条数及分页列表')
+        if total is not None and total != count:
+            stop_reason = 'total_changed'
+            break
+        total = count
+        if any(not isinstance(row,dict) for row in batch) or len(rows)+len(batch)>total:
+            stop_reason = 'invalid_page'
+            break
+        rows.extend(batch)
+        if not batch and len(rows)<total:
+            stop_reason = 'early_empty_page'
+            break
+        if len(rows) == total:
             break
         page_no += 1
     deduped: list[dict[str, Any]] = []
@@ -462,7 +482,12 @@ def fetch_all_refunds(*, start_date: str, end_date: str,
         if key not in seen_case_ids:
             seen_case_ids.add(key)
             deduped.append(row)
-    return deduped
+    if len(deduped) != len(rows):
+        stop_reason = 'duplicate_case_id'
+    if any(row.get('caseId') in (None,'') for row in rows):
+        stop_reason = 'missing_case_id'
+    return {'rows':deduped,'coverage':{'complete':stop_reason is None and len(deduped)==total,
+            'stop_reason':stop_reason,'expected_records':total,'retrieved_records':len(deduped)}}
 
 
 def summarize_refund_origins(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -858,8 +883,12 @@ def cmd_refund_all_list(args: argparse.Namespace) -> None:
 
 def cmd_refund_origin_analysis(args: argparse.Namespace) -> None:
     end = args.end_date or args.date
-    summary = summarize_refund_origins(fetch_all_refunds(
-        start_date=args.date, end_date=end, query_type="caseEnd"))
+    result = fetch_all_refunds(start_date=args.date,end_date=end,query_type="caseEnd",
+                               budget_seconds=args.budget_seconds,max_pages=args.max_pages)
+    coverage = result['coverage']
+    summary = summarize_refund_origins(result['rows']) if coverage['complete'] else {}
+    summary.update(status=('complete' if coverage['complete'] else 'partial'),
+                   coverage=coverage,start_date=args.date,end_date=end,query_type='caseEnd')
     if args.raw or args.out:
         text = json.dumps(summary, ensure_ascii=False, indent=2)
         if args.out:
@@ -867,6 +896,9 @@ def cmd_refund_origin_analysis(args: argparse.Namespace) -> None:
             print(f"已写入 {args.out}", file=sys.stderr)
         else:
             print(text)
+        return
+    if not coverage['complete']:
+        print(json.dumps(summary,ensure_ascii=False,indent=2))
         return
     print(f"# 退款完结来源分析  {args.date}{' ~ ' + end if end != args.date else ''}")
     print(f"# {summary['records']} 笔 / {summary['uniqueOrders']} 个订单，成功退款 "
@@ -1656,6 +1688,8 @@ def build_parser() -> argparse.ArgumentParser:
     roa.add_argument("--end-date", help="退款完结结束日（默认 = --date）")
     roa.add_argument("--raw", action="store_true")
     roa.add_argument("--out")
+    roa.add_argument("--max-pages",type=int,choices=range(1,1001),default=100,metavar="1-1000")
+    roa.add_argument("--budget-seconds",type=int,choices=range(10,121),default=90,metavar="10-120")
     roa.set_defaults(func=cmd_refund_origin_analysis)
 
     # Excel 导出（一行搞定：触发 → 等 → 下载）

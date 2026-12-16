@@ -65,6 +65,22 @@ class Provider:
         return {'overview':self.sycm.fetch_home_table(day,day,cookies=cookies),
             'categories':self.sycm.fetch_preset('cate-list',start_date=day,end_date=day,page_size=100,cookies=cookies)}
 
+    def leaf_page(self,day,root,page):
+        from tb.platforms.sycm.business_queries import build_request
+        import time
+        path,params,_=build_request('sales-category-leaf',start=day,end=day,
+                                    category_id=root,page=page,limit=100)
+        cookies=self.sycm.load_taobao_cookies()
+        self.requests+=1
+        return self.sycm._api_get(path,{**params,'_':str(int(time.time()*1000)),
+            'token':cookies.get('_tb_token_','')},cookies,
+            referer='https://sycm.taobao.com/fa/trade/detail')
+
+    def ranked_items(self,day,page):
+        self.requests+=1
+        return self.sycm.fetch_preset('item-list',start_date=day,end_date=day,page_no=page,
+                                      page_size=20,cookies=self.sycm.load_taobao_cookies())
+
     def price(self,item_id):
         from tb.platforms.sycm.item import _fetch_price
         self.requests+=1

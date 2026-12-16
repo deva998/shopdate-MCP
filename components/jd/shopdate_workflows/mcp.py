@@ -15,12 +15,62 @@ def install(platform):
     from mcp.types import ToolAnnotations
     from mcp.server.mcpserver import Context
     from mcp.server.mcpserver.exceptions import ToolError
+    from .saved_results import SavedResults
     original=upstream.build
-
     def build():
+        saved=SavedResults()
+
+        def deliver(title, code, out, err, *, slug):
+            registered = []
+
+            def register(path):
+                token = saved.register(path, slug)
+                if token:
+                    registered.append(token)
+                return token
+
+            result = upstream.deliver(title, code, out, err, slug=slug, save_result=register)
+            if registered:
+                result += saved.review_hint(registered[0])
+            if platform != "jd" or slug not in {"jd-daily-check", "jd-weekly-review", "jd-product-diagnosis"}:
+                return result
+            try:
+                payload = json.loads(out)
+                report = payload.get("report", payload)
+                path = Path(report["report_path"]).resolve()
+                root = (upstream.ROOT / "data" / "jd").resolve()
+                if path.name == "report.json" and path.is_relative_to(root):
+                    result_id = saved.register(path, slug + "-full")
+                    if result_id:
+                        result += f"\n完整京东报告可用同一 MCP 的 read_result(result_id='{result_id}') 回读。"
+                        result += saved.review_hint(result_id)
+            except (KeyError, TypeError, ValueError, AttributeError, OSError):
+                pass
+            return result
+
         from .catalog import catalog,scenario
         reads = ConcurrentReads()
-        server=original(item_scenario=scenario(platform,'single_product')) if platform=='symc' else original()
+        overview_cache = None
+        if platform=='symc':
+            from tb.home_table_reuse import HomeTableReuse
+            overview_cache = HomeTableReuse()
+            server = original(item_scenario=scenario(platform,'single_product'), shared_reads=reads,
+                              overview_cache=overview_cache, render=deliver)
+        else:
+            server = original(render=deliver)
+
+        @server.tool(description="回读已返回的结果编号，无需重新取数。常规复盘按原结果提示直接传 review_view，同一视图只读一次，按 next_offset 续页。自定义 JSON 仍可用 key_path 和 fields。oversized_items 提示未返回的大项和路径。",
+                     annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False))
+        async def read_result(result_id: str, key_path: list[str] | None = None,
+                              offset: int | None = None, limit: int | None = None,
+                              fields: list[str] | None = None, review_view: str = "") -> dict:
+            if review_view:
+                if key_path or fields:
+                    raise ToolError("复盘视图已固定路径和字段，请勿与 key_path 或 fields 混用。")
+                return await asyncio.to_thread(saved.read_review, result_id, review_view, offset, limit)
+            return await asyncio.to_thread(saved.read, result_id, key_path or [],
+                                           0 if offset is None else offset,
+                                           20 if limit is None else limit, fields or [])
 
         if platform == 'symc':
             @server.tool(description='生意经单款宝贝指标分析。按商品 ID 只读查询销售、退款退货和老客指标。store 填生意经右上角「切换」前的完整店铺显示名。默认今天，历史日期用 YYYY-MM-DD，可填起止日期。',
@@ -66,8 +116,9 @@ def install(platform):
             '跨平台请同时发起独立调用，先展示已返回模块的范围和缺口；同店重叠日期的基础任务可复用正在执行的概况。'
             '基础任务可用resume_path显式复用已核验日期；refresh=true重新取完整窗口。'
             '续跑时可给 retry_missing 传 quality.missing_by_field 中的字段码列表，缺失日期整日重取一次，仍缺失则保留缺口。'
-            '广告新取渠道/商品/计划和销售，按category_limit分批匹配官方类目，未完成返回next_call。'
-            '基础日报不自动采集商品、来源、订单、库存明细，不代替经营原因判断。'),
+            '广告复盘按一级类目核验官方叶级销售。category_limit 控制每批新匹配商品数，先按商品 ID 批量核对，再逐条补查。未完成沿用 next_call 续跑。'
+            '基础日报不自动采集商品、来源、订单、库存明细，不代替经营原因判断。'
+            '完整复盘按需补取上述模块，大结果优先使用各结果提供的 review_view，只在有 next_offset 时续页。'),
             annotations=ToolAnnotations(read_only_hint=True,destructive_hint=False,open_world_hint=True))
         async def workflow(task:str,date:str,store:str,evidence_path:str='',resume_path:str='',refresh:bool=False,
                            category_evidence_path:str='',category_limit:int=20,retry_missing:list[str]|None=None,item_id:str='',ctx:Context=None)->str:
@@ -147,6 +198,7 @@ def install(platform):
                             command = [*command,'--resume',prior['evidence']['path']]
                 return await upstream.execute(command,timeout=timeout)
 
+            generation = overview_cache.generation if overview_cache is not None else None
             await progress(0, '已校验店铺参数和日期')
             if evidence_path:
                 await progress(1, '正在校验本地证据并重算，无需等待数据桥')
@@ -178,8 +230,19 @@ def install(platform):
             else:
                 code,out,err = await upstream.execute(argv,timeout=480)
             if not code:
+                if overview_cache is not None and not evidence_path and task in ('daily','weekly'):
+                    from .evidence import read_document
+                    try:
+                        result = json.loads(out)
+                        if result.get('status') == 'ok' and result.get('date') == date and result.get('workflow') == task:
+                            evidence = result['evidence']
+                            document = read_document(evidence['path'],platform,store)
+                            if document['sha256'] == evidence['sha256']:
+                                overview_cache.remember_workflow(store,document['payload'],generation)
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+                        pass  # No usable data to share. Keep the official report itself.
                 await progress(2, '本模块已返回，请核对覆盖范围和指标缺口')
-            return upstream.deliver('shopdate-cli '+platform+' workflow '+task,
+            return deliver('shopdate-cli '+platform+' workflow '+task,
                                     code,out,err,slug=platform+'-workflow-'+task)
         return server
     upstream.build=build

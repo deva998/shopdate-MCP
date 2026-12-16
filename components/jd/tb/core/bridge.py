@@ -154,12 +154,16 @@ class BridgeLock:
         if self._try():
             return
         print("… 另一个取数命令正在用浏览器插件，排队等它结束后再开始", file=sys.stderr, flush=True)
-        end = time.monotonic() + (self.WAIT if wait is None else wait)
+        queued_at = time.monotonic()
+        end = queued_at + (self.WAIT if wait is None else wait)
         delay = 0.025
         while (remaining := end - time.monotonic()) > 0:
             time.sleep(min(delay, remaining))
             delay = min(0.5, delay * 2)
             if self._try():
+                elapsed_ms = round((time.monotonic() - queued_at) * 1000)
+                print(f"浏览器数据桥排队 {elapsed_ms} ms（{self.path.name}）",
+                      file=sys.stderr, flush=True)
                 return
         self._f.close()
         self._f = None

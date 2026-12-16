@@ -201,6 +201,67 @@ class ConcurrentTests(unittest.IsolatedAsyncioTestCase):
                     save=lambda state:checkpoints.append(len(state['raw']['item_pages'])))
         self.assertEqual(max(checkpoints),1)
 
+    def test_ad_overlap_resume_and_guardrails(self):
+        from shopdate_workflows.ad_source import acquire, merge_pages
+        from copy import deepcopy
+        class Fake:
+            def __init__(self):
+                self.calls=[]
+            def identity(self):
+                return dict(loggedIn=True,uid='1')
+            def switch(self,name):
+                pass
+            def scene(self,key,day):
+                return dict(data=dict(list=[{}]))
+            def page(self,kind,day,offset):
+                self.calls.append((kind,offset))
+                if kind=='plan':
+                    raise RuntimeError('plan phase')
+                rows=[dict(promotionId=i,memberId=1,charge=1.25,click=1,adPv=3,
+                           alipayInshopAmt=2,alipayInshopNum=1) for i in range(offset,min(offset+100,324))]
+                if offset==200:
+                    return dict(info=dict(ok=True),data=dict(count=0,list=[]))
+                if offset==199:
+                    rows[0]['charge']+=1e-13
+                return dict(info=dict(ok=True),data=dict(count=324,list=rows))
+            def close(self):
+                pass
+        p=Fake()
+        saved=[]
+        def run(state):
+            with self.assertRaisesRegex(RuntimeError,'plan phase'):
+                acquire(p,'sycm:account:1','2026-01-14',state=state,
+                        save=lambda s:saved.append(deepcopy(s)))
+        run(None)
+        self.assertEqual(p.calls,[('item',i) for i in (0,100,200,199,299)]+[('plan',0)])
+        pages=saved[-1]['raw']['item_pages']
+        self.assertEqual(len(pages[2]['data']['list']),100)
+        rows,quality=merge_pages(pages,'promotionId')
+        self.assertTrue(quality['complete'])
+        self.assertEqual([r['promotionId'] for r in rows],list(range(324)))
+        p.calls.clear()
+        run(saved[-2])
+        self.assertEqual(p.calls,[('item',299),('plan',0)])
+        switched=Fake()
+        switched.identity=lambda:dict(loggedIn=True,uid='2' if ('item',199) in switched.calls else '1')
+        with self.assertRaisesRegex(ValueError,'账号身份'):
+            acquire(switched,'sycm:account:1','2026-01-14')
+        self.assertEqual(switched.calls[-1],('item',199))
+        for field in ('memberId','promotionId','charge','click','alipayInshopAmt','alipayInshopNum','adPv'):
+            damaged=deepcopy(pages)
+            damaged[2]['data']['list'][0][field]+=1
+            with self.assertRaisesRegex(ValueError,'边界'):
+                merge_pages(damaged,'promotionId')
+
+    def test_ad_recovery_rejects_invalid_responses(self):
+        from shopdate_workflows.ad_source import page_ok, recover_empty_page
+        for flag in ('errorCode','unlockUrl','redirectUrl','disableTime','lockSla'):
+            self.assertFalse(page_ok({'info':{'ok':True,flag:1}}))
+        for count,rows in [(624,[]),(624,[{}]),(623,[{},{}])]:
+            with self.assertRaisesRegex(ValueError,'提前空页'):
+                recover_empty_page(lambda i:dict(info=dict(ok=True),data=dict(count=count,list=rows)),
+                                   200,624,'promotionId')
+
     def test_merge_checks_overlapping_days(self):
         from shopdate_workflows.reuse import merge_windows
         days = ['2026-01-01','2026-01-02','2026-01-03']

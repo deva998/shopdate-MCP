@@ -12,8 +12,9 @@ from .metrics import CN
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def load_category_cache(base,store,*,now=None,max_age_days=7):
+def load_category_cache(base,store,*,day=None,now=None,max_age_days=7):
     """Reuse only recent, identity-verified official mappings, never ad metrics."""
+    from .ad_categories import RANK,PRICE
     now=now or datetime.now(timezone.utc)
     folder=Path(base)/'symc'/store.replace(':','_')
     candidates=sorted(folder.glob('*/ad-review/*/evidence.json'),
@@ -25,7 +26,8 @@ def load_category_cache(base,store,*,now=None,max_age_days=7):
             if payload.get('identity_verified') is not True:continue
             used=False
             for item in payload.get('items',[]):
-                if item.get('category_mapping_source')!='/cc/item/price/info.json':continue
+                source=item.get('category_mapping_source')
+                if source!=PRICE and not (source==RANK and day and payload.get('date')==day):continue
                 identifier=str(item.get('id',''));category=item.get('category_id');names=item.get('official_path')
                 if not identifier.isdigit() or not category or not isinstance(names,list) or not names or not all(isinstance(x,str) and x for x in names):continue
                 observed=item.get('category_observed_at')
@@ -35,13 +37,13 @@ def load_category_cache(base,store,*,now=None,max_age_days=7):
                 if not timedelta(0)<=now-stamp<=timedelta(days=max_age_days):continue
                 if identifier not in selected or stamp>selected[identifier][0]:
                     selected[identifier]=(stamp,{key:item[key] for key in (
-                        'id','category_id','official_path','category_observed_at')})
+                        'id','category_id','official_path','category_observed_at','category_mapping_source')})
                     used=True
             if used:sources.append(str(path.resolve()))
         except (ValueError,KeyError,TypeError,OSError,OverflowError):
             continue
     if not selected:return None
-    return {'platform':'symc','store_key':store,'identity_verified':True,
+    return {'platform':'symc','store_key':store,'date':day,'identity_verified':True,
             'items':[entry[1] for _,entry in sorted(selected.items())],
             'provenance':{'type':'automatic_official_category_cache','files':sources,
                           'max_age_days':max_age_days,'observation_time_preserved':True}}
@@ -62,6 +64,8 @@ def markdown(report):
     lines+=['','| 官方类目分组 | 花费 | 花费SOB | 实际销售 | 销售SOB | 广告费率 |','|---|---:|---:|---:|---:|---:|']
     for row in report['categories']:
         lines.append('| '+row['name']+' | '+' | '.join([fmt(row['spend']),fmt(row['spend_sob'],True),fmt(row['sales']),fmt(row['sales_sob'],True),fmt(row['ad_spend_rate'],True)])+' |')
+    if report.get('collection',{}).get('leaf_reports'):
+        lines+=['','销售分析按一级类目列出官方叶级销售额，路径可省略中间层级。商品广告花费仍归入一级类目。']
     lines+=['','| 官方销售明细路径 | 实际销售 | 销售SOB |','|---|---:|---:|']
     for row in report['sales_details']:
         lines.append('| '+row['name']+' | '+fmt(row['sales'])+' | '+fmt(row['sales_sob'],True)+' |')
@@ -101,12 +105,18 @@ def run_ads(store,day,evidence_path=None,legacy_dir=None,output_root=None,resume
             if state is None:raise ValueError('此证据没有广告新取数检查点，不能续跑。')
         cache_started=time.perf_counter()
         category_seed=(read_evidence(category_evidence_path,'symc',store) if category_evidence_path
-                       else load_category_cache(base,store))
+                       else load_category_cache(base,store,day=day))
         cache_ms=round((time.perf_counter()-cache_started)*1000)
         evidence_path=folder/'evidence.json'
         def checkpoint(state):
-            write_evidence(evidence_path,{'platform':'symc','store_key':store,'date':day,
-                'identity_verified':False,'acquisition_state':state})
+            for delay in (0.05,0.15,0.4,None):
+                try:
+                    write_evidence(evidence_path,{'platform':'symc','store_key':store,'date':day,
+                        'identity_verified':False,'acquisition_state':state})
+                    return
+                except PermissionError:
+                    if delay is None:raise
+                    time.sleep(delay)
         provider=Provider()
         try:
             payload=acquire(provider,store,day,state=state,save=checkpoint,
@@ -134,6 +144,9 @@ def run_ads(store,day,evidence_path=None,legacy_dir=None,output_root=None,resume
     report['collection']={'mode':mode,
         'source_requests_this_call':payload.get('source_requests_this_call',0) if mode.startswith('live') else 0,
         'pending_category_ids':payload.get('pending_category_ids',[]),
+        'ranked_matches_this_call':payload.get('provenance',{}).get('ranked_matches_this_call',0) if mode.startswith('live') else 0,
+        'price_queries_this_call':payload.get('provenance',{}).get('category_queries_this_call',0) if mode.startswith('live') else 0,
+        'leaf_reports':len(payload.get('acquisition_state',{}).get('raw',{}).get('sales',{}).get('leaf_reports',{})),
         'note':'请求数不含平台预检和账号检查；复用的官方类目保留原观察时间。'}
     if report['collection']['pending_category_ids'] and not legacy_dir:
         report['next_call']={'platform':'symc','task':'ad-review','date':day,'store':store,

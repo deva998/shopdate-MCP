@@ -38,6 +38,8 @@ Agent 应确认两个服务都能返回 commands 帮助，再通过对应 MCP �
 合并器备份原文件到 `.local/client-backups`，保留其他服务。同名冲突或JSONC会停止，不强行覆盖。WorkBuddy也可分别导入两个专用配置。Codex、Claude Desktop、Cursor使用输出目录中的对应文件进行合并。
 
 4. 用虚拟环境Python执行 `-B scripts/check_mcp.py`，确认本地协议通过。随后在当前Agent实际调用shopdate-jd的commands（platform=jd），以及shopdate-symc的commands（platform=sycm、alimama）。没有实际工具结果时不能只凭退出码或Connected判成功。
+升级后从 ANALYSIS_SKILL_SOURCE 同步整份 shopdate-analysis，包括计算脚本与专项手册。为每个客户端核对实际加载路径和版本，再用新会话确认分析任务能自动选中该 Skill。
+
 5. 用户加载CHROME_EXTENSION目录的插件、完成后台登录和客户端授权后，仅通过对应MCP的doctor检查连接。仅针对用户准备使用的平台核对，不强求登录所有平台。仍有缺口时列出具体失败步骤。
 6. `ANALYSIS_SKILL_SOURCE` 指向包内 Skill 源目录。按客户端支持的项目级或全局路径安装完整目录。同名 Skill 已存在时先比较来源和版本，保留用户本地修改。刷新客户端后，确认 Skill 列表能找到该目录，或让客户端加载该 Skill 拟定一份日检步骤并核对来源路径，无需跑经营报表。记录「已加载」或实际验证缺口。
 

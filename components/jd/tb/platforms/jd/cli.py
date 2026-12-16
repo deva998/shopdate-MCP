@@ -25,7 +25,7 @@ def capabilities():
       '广告 ROI':[],
       '客服质检':[]}
     return {'platform':'jd','commands':['doctor','accounts','panorama','refund-review','refund-cohort','refund-enrich','after-sales-list','order-list','order-review','product-diagnosis','inventory-sku','shop-overview','shop-realtime','daily-check','weekly-review','product-items','product-full','traffic-sources','traffic-tree','traffic-channels','new-products-sku','new-products-spu','new-products-review','product-test','product-compare-files','capabilities','category-analysis','category-trend','user-overview','user-detail','user-modules','user-analysis','business-modules','business-analysis'],
-      'additional_reports':'product-full默认登记接口导出下载并核对概况。daily-check整合两日SPU与APP来源，严格校验后可复用文件；weekly-review整合14日SPU、概况和APP来源，默认立即返回任务编号，按返回的next_call查询，不重复启动。product-items仍限1000条；官方有数据商品不等于所有在架商品，空值不补0。',
+      'additional_reports':'product-full一次返回目标日及前一日，复用通过校验的官方文件；--refresh重新导出。daily-check整合两日SPU与APP来源，严格校验后可复用文件；weekly-review整合14日SPU、概况和APP来源，默认立即返回任务编号，按返回的next_call查询，不重复启动。product-items仍限1000条；官方有数据商品不等于所有在架商品，空值不补0。',
       'modules':[{'topic':t,'status':'partial' if i<5 else 'deferred','missing_sources':missing[t],**({'reason':'用户暂缓接入，不作为当前范围缺口'} if i>=5 else {})} for i,t in enumerate(TOPICS)],
       'data_scope':policy(),'data_interfaces':interfaces(),
       'transport':'registered-api (native fallback explicit)','transport_acceptance':'overview_spu_exports_named_partial_app_daily_and_weekly_verified','account_switching':'MCP仅选择当前已登录店铺；0.8.4扩展弹窗已实现本机账号存档/添加/切换，真实浏览器切换尚待验收'}
@@ -133,6 +133,7 @@ def main(argv):
     ap.add_argument('--weeks',type=int,choices=[1,2],default=1,help='仅product-test：1为七日测款，2为固定新品队列两周对照')
     ap.add_argument('--store',default='')
     ap.add_argument('--dimension',choices=['sku','spu'],default='sku')
+    ap.add_argument('--refresh',action='store_true',help='product-full 重新导出目标日和前日')
     ap.add_argument('--source-level',choices=['1','2'],default='2')
     ap.add_argument('--current-file')
     ap.add_argument('--previous-file')
@@ -243,7 +244,7 @@ def main(argv):
     if args.command=='product-full':
         if args.transport=='api':
             from .api_products import collect
-            result=collect(day,args.store,args.dimension)
+            result=collect(day,args.store,args.dimension,reuse_verified=not args.refresh)
         else:
             from .product_downloads import collect
             result=collect(day,args.store,args.dimension,args.downloads_dir)

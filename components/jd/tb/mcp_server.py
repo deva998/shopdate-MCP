@@ -37,8 +37,8 @@ INSTRUCTIONS = ("店铺数据（只读）：借用户浏览器里已登录的后
                 "本MCP只处理京东商智，platform=jd；天猫、淘宝、生意参谋必须调用独立shopdate-symc（基于sycm-cli）MCP。共用浏览器插件不等于共用业务入口。"
                 "先调用 stores 列出京东身份并指定store_key。京东商城链接是页面身份锚点。今日实时用shop-realtime，完整历史日用shop-overview；不要跨平台混用指标。"
                 "京东概况、官方商品导出、官方打标新品SKU/SPU及APP四层当日有数据来源已通过实测。新品取数用new-products-sku/new-products-spu，两日对照用new-products-review，固定日历窗测款用product-test；非APP来源不在接入范围；库存仅需当前SKU；订单全量按需抓取并核验分页；广告和客服暂缓接入，其他缺口以guide为准。"
-                "先用 doctor 检查环境；不确定有哪些数据，用 commands 看命令目录；用 run 运行命令；"
-                "凡涉及店铺经营分析、日检、复盘、诊断、对比或排查（含口语化询问生意或销售情况），优先加载并遵循 shopdate-analysis Skill；仅在未安装该 Skill 或需核对底层口径时再调用 guide，纯单项查数直接用 run。")
+                "连接或店铺身份不明确、变化或发生故障时使用 doctor；命令或参数不明时用 commands；已确认环境和参数后直接用 run；"
+                "凡涉及店铺经营分析、日检、复盘、诊断、对比或排查（含口语化询问生意或销售情况），优先加载并遵循 shopdate-analysis Skill；Skill 文件读取失败或未安装时，直接用 guide(topic='shopdate-analysis') 从同一发行包读取规范；接口细节再按需查 guide，纯单项查数直接用 run。独立查询允许并批，复用同店同口径已验证的数据，仅补缺口。category-analysis 不接收二三级类目编号，需要类目走势时用 category-trend。专项重任务按返回状态续跑。")
 
 
 INSTRUCTIONS += '任何时候取数不使用 Computer Use，只调用对应 shopdate MCP；现有 MCP 无法提供的明确列为缺口，不用其他浏览器或直接请求接口补取。'
@@ -133,7 +133,13 @@ async def doctor_diagnostics(platform, store, *, execute_fn=None, identity_budge
               'total_ms': round((time.monotonic() - started) * 1000),
               'identity_budget_ms': round(identity_budget * 1000),
               'plugin_budget_ms': round(plugin_budget * 1000)}
-    if pc:
+    try:
+        reported = json.loads(out) if code == 0 else {}
+    except ValueError:
+        reported = {}
+    if isinstance(reported,dict) and reported.get('connected') is True and reported.get('loaded_extension_version'):
+        pout = 'Chrome 已握手，运行中扩展版本 '+reported['loaded_extension_version']+'。'
+    elif pc:
         pout += '\n插件安装扫描未完成；以实际浏览器身份握手结果为准。'
     release = os.environ.get("SHOPDATE_PACKAGE_VERSION")
     if release:
@@ -217,7 +223,7 @@ async def resolve_unique_jd_store(execute_fn=None) -> tuple[str, str]:
     raise ToolError(f"当前检测到多个京东店铺（{choices}），必须明确指定 store 参数以防串店。")
 
 
-def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
+def deliver(title: str, code: int, out: str, err: str, *, slug: str, save_result=None) -> str:
     """拼出交回给 AI 的文字；太长就整份存文件（合法 JSON 存 .json 并返回结构摘要），退出码不是 0 时按出错交回。"""
     text = out.strip()
     err_text = err.strip()
@@ -239,6 +245,14 @@ def deliver(title: str, code: int, out: str, err: str, *, slug: str) -> str:
             path = folder / f"{stamp}.txt"
             path.write_text(text, encoding="utf-8")
             text = text[:HEAD] + f"\n\n……输出共 {len(text)} 字，太长，只给了开头。完整内容在：{path}"
+        if code == 0 and save_result is not None:
+            result_id = save_result(path)
+            if result_id:
+                if path.suffix == ".txt":
+                    text += (f"\n用同一 MCP 的 read_result(result_id='{result_id}', offset=0) 按字符分页回读，"
+                             "下一页使用返回的 next_offset，无需再次取数。")
+                else:
+                    text += f"\n用同一 MCP 的 read_result(result_id='{result_id}') 分页回读，无需再次取数。"
     text = f"$ {title}\n" + (text or "（没有输出）")
     if code != 0:
         raise ToolError(text + f"\n\n（退出码 {code}）")
@@ -267,7 +281,7 @@ def guides() -> dict[str, tuple[str, str]]:
     return {(f"{name}（{title}）" if seen[name] > 1 else name): body for name, title, body in found}
 
 
-def build() -> MCPServer:
+def build(*, render=deliver) -> MCPServer:
     # 工具里给 AI 看的错误一律用 ToolError：别的异常 SDK 只回「Error executing tool」，原因会被藏起来
     names = available()
     label = "、".join(display(n) for n in names)
@@ -284,7 +298,7 @@ def build() -> MCPServer:
     async def doctor(platform: str = "", store: str = "") -> str:
         p = pick(platform)
         code, out, err = await doctor_diagnostics(p, store)
-        return deliver(f"tb {p} doctor", code, out, err, slug=f"{p}-doctor")
+        return render(f"tb {p} doctor", code, out, err, slug=f"{p}-doctor")
 
     @mcp.tool(description="命令目录：不带 command 时列出这个平台能读的全部数据（每条命令一句说明）；"
                           "带上 command 时给出这条命令的参数说明。运行命令前不确定参数就先看这里。" + plat_doc,
@@ -296,7 +310,7 @@ def build() -> MCPServer:
             return help_cache[key]
         argv = [p, command, "--help"] if command else [p, "--help"]
         code, out, err = await execute(tb_argv(*argv), timeout=60)
-        rendered = deliver("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
+        rendered = render("tb " + " ".join(argv), code, out, err, slug=f"{p}-help")
         help_cache[key] = rendered
         return rendered
 
@@ -326,18 +340,20 @@ def build() -> MCPServer:
             if store:
                 args = [*args, "--store", store]
         argv = tb_argv(p, command, *args)
-        # Only fixed-date, store-bound reports. Never coalesce job creation or real-time reads.
+        # Coalesce matching store-bound reads, including the same verified export request.
         if (store and "--date" in args and command in {
                 "shop-overview", "traffic-sources", "category-analysis", "user-overview",
                 "industry-overview", "industry-products", "industry-shops", "after-sales-list",
-                "product-items", "new-products-sku", "new-products-spu"}
+                "traffic-channels", "traffic-tree", "business-analysis", "user-analysis",
+                "category-trend", "product-items", "product-full", "new-products-sku", "new-products-spu"}
                 and all(arg in {"--date", "--store", "--period", "--compare", "--dimension",
                                 "--page", "--source-level", "--category", "--channel", "--business",
-                                "--limit", "--transport"} for arg in args if arg.startswith("-"))):
+                                "--report", "--module", "--section", "--category-type", "--second-id",
+                                "--third-id", "--limit", "--transport"} for arg in args if arg.startswith("-"))):
             code, out, err = await reads.run(execute, argv)
         else:
             code, out, err = await execute(argv)
-        rendered = deliver(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
+        rendered = render(" ".join(["tb", p, command, *args]), code, out, err, slug=f"{p}-{command}")
         if auto_bound_label:
             return f"（已自动绑定当前唯一京东店铺：{auto_bound_label}）\n" + rendered
         return rendered
@@ -347,12 +363,18 @@ def build() -> MCPServer:
         platform=pick(platform)
         params=['stores','list','--platform',platform]
         code,out,err=await execute(tb_argv(*params),timeout=30)
-        return deliver('tb '+' '.join(params),code,out,err,slug='stores-'+platform)
+        return render('tb '+' '.join(params),code,out,err,slug='stores-'+platform)
 
-    @mcp.tool(description="分析方法：做整份报告（日检、周复盘、单品诊断、测款、退货归因等）前先看。不带 topic 列出全部主题；"
+    @mcp.tool(description="分析方法：做整份报告（日检、周复盘、单品诊断、测款、退货归因等）时优先用 shopdate-analysis；缺少 Skill 或需核对接口细节时查本指南。不带 topic 列出全部主题；"
                           "带 topic 给出这个主题的取数步骤、计算方法、报告格式和已验证范围/剩余缺口；topic=完整指南返回全文。",
               annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False))
     async def guide(topic: str = "", platform: str = "jd") -> str:
+        if topic == 'shopdate-analysis':
+            skill = Path(__file__).resolve().parents[3] / 'skills/shopdate-analysis/SKILL.md'
+            try:
+                return skill.read_text(encoding='utf-8')
+            except OSError as error:
+                raise ToolError('发行包未提供可读的分析规范。') from error
         platform=pick(platform)
         if platform=='jd':
             from .platforms.jd.analysis_guide import guide as jd_guide

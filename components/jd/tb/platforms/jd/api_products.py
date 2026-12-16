@@ -38,7 +38,7 @@ def cached_export(state,day,store,dimension,contract_hash,control,*,export_loade
       'latest_control_request':control.get('query_proof',{}).get('request_started_at')}
 
 
-def collect(day,store,dimension,*,client=None,reuse_verified=False):
+def collect(day,store,dimension,*,client=None,reuse_verified=False,export_reader=None):
     export_prefix(store,day)
     if dimension not in ('spu','sku'):raise ValueError('导出维度无效')
     previous=(date.fromisoformat(day)-timedelta(days=1)).isoformat()
@@ -47,7 +47,8 @@ def collect(day,store,dimension,*,client=None,reuse_verified=False):
     folder=ROOT/'data/jd'/store.replace(':','_')/day/('products-'+dimension+'-api')/run_id
     folder.mkdir(parents=True,exist_ok=False)
     owner=client is None;client=client if client is not None else APIClient(identity)
-    paths=[];tasks=[];reader=ExportReader(loader=load_export)
+    paths=[];tasks=[]
+    reader=export_reader if export_reader is not None else ExportReader(loader=load_export)
     try:
         if owner:client.__enter__()
         payload,proof=client.request('overview',day)
