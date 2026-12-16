@@ -7,16 +7,20 @@ from .api_client import ROOT
 from .overview import numeric,formatted
 from .product_exports import METRICS,ExportReader,compare_days
 
-def load_sku_pair(day,store,*,root=None):
- root=Path(root) if root is not None else ROOT
- paths=sorted((root/'data/jd'/store.replace(':','_')/day/'products-sku-api').glob('*/products-sku-exports/report.json'),reverse=True)
- if not paths:raise FileNotFoundError('缺少两日官方SKU导出')
- path=paths[0];saved=json.loads(path.read_text(encoding='utf-8'))
+def load_sku_pair(day,store,*,root=None,reader=None,report_path=None):
+ if report_path is None:
+  root=Path(root) if root is not None else ROOT
+  paths=sorted((root/'data/jd'/store.replace(':','_')/day/'products-sku-api').glob('*/products-sku-exports/report.json'),reverse=True)
+  if not paths:raise FileNotFoundError('缺少两日官方SKU导出')
+  report_path=paths[0]
+ path=Path(report_path)
+ saved=json.loads(path.read_text(encoding='utf-8'))
  if saved.get('store',{}).get('store_key')!=store or saved.get('dimension')!='sku' or saved.get('date')!=day:raise ValueError('SKU导出店铺、日期或维度不符')
  sources=saved['sources'];control_path=Path(sources['overview']['path'])
  if hashlib.sha256(control_path.read_bytes()).hexdigest()!=sources['overview']['sha256']:raise ValueError('SKU独立概况哈希不符')
  control=json.loads(control_path.read_text(encoding='utf-8'))
- reader=ExportReader();current=reader(sources['current']['path'],day,'sku',store)
+ reader=reader if reader is not None else ExportReader()
+ current=reader(sources['current']['path'],day,'sku',store)
  previous=reader(sources['previous']['path'],(date.fromisoformat(day)-timedelta(days=1)).isoformat(),'sku',store)
  for side,r in [('current',current),('previous',previous)]:
   if r['source_file']['sha256']!=sources[side]['sha256']:raise ValueError('SKU源文件哈希不符')
@@ -89,10 +93,12 @@ def collect(day,store,product):
   stock=stock_for_product(paths[0],store,product)
  except (OSError,ValueError,KeyError,TypeError):
   fresh=inventory.collect(product,store,day);stock=stock_for_product(fresh['report_path'],store,product)
- try:current,previous,proof=load_sku_pair(day,store)
+ reader=ExportReader()
+ try:current,previous,proof=load_sku_pair(day,store,reader=reader)
  except FileNotFoundError:
-  api_products.collect(day,store,'sku',reuse_verified=True)
-  current,previous,proof=load_sku_pair(day,store)
+  # Share parsed rows within this job. The exact export is still revalidated.
+  export=api_products.collect(day,store,'sku',reuse_verified=True,export_reader=reader)
+  current,previous,proof=load_sku_pair(day,store,reader=reader,report_path=export['report_path'])
  # Export waits must not allow an expired stock snapshot into the result.
  stock=stock_for_product(stock['report_path'],store,product)
  report=analyze(day,store,stock,current,previous,records[product])

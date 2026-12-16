@@ -97,6 +97,26 @@ class JDDataStatusTests(unittest.TestCase):
         self.assertEqual(report['missing_amount_comparison_skus'], 1)
         self.assertIsNone(report['items'][2]['amount_change'])
 
+    def test_sku_diagnosis_rechecks_the_exact_export_with_the_same_reader(self):
+        from tb.platforms.jd import api_products, inventory, order_review, product_test
+
+        product = '8'
+        stock = {'product_id': product, 'items': [], 'captured_at': 'now', 'report_path': 'inventory.json'}
+        with tempfile.TemporaryDirectory() as directory, patch.object(product_diagnosis, 'ROOT', Path(directory)), \
+                patch.object(product_test, 'load_day', return_value=({product: {'amount': 70}}, {})), \
+                patch.object(inventory, 'collect', return_value=stock), \
+                patch.object(product_diagnosis, 'stock_for_product', return_value=stock), \
+                patch.object(order_review, 'context', return_value={}), \
+                patch.object(api_products, 'collect', return_value={'report_path': 'export.json'}) as export, \
+                patch.object(product_diagnosis, 'load_sku_pair',
+                             side_effect=[FileNotFoundError(), ({}, {}, {})]) as read_pair:
+            result = product_diagnosis.collect(DAY, STORE, product)
+
+        reader = read_pair.call_args_list[0].kwargs['reader']
+        export.assert_called_once_with(DAY, STORE, 'sku', reuse_verified=True, export_reader=reader)
+        read_pair.assert_called_with(DAY, STORE, reader=reader, report_path='export.json')
+        self.assertEqual(result['sku_count'], 0)
+
     def test_guides_use_catalog_routes(self):
         jd_rows = {row['id']: row for row in catalog('jd')['modules']}
         for key in ('single_product', 'after_sales'):
