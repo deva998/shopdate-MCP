@@ -145,12 +145,16 @@ class BridgeLock:
         if self._try():
             return
         print("… 另一个取数命令正在用浏览器插件，排队等它结束后再开始", file=sys.stderr, flush=True)
-        end = time.monotonic() + (self.WAIT if wait is None else wait)
+        queued_at = time.monotonic()
+        end = queued_at + (self.WAIT if wait is None else wait)
         delay = 0.025
         while (remaining := end - time.monotonic()) > 0:
             time.sleep(min(delay, remaining))
             delay = min(0.5, delay * 2)
             if self._try():
+                elapsed_ms = round((time.monotonic() - queued_at) * 1000)
+                print(f"浏览器数据桥排队 {elapsed_ms} ms（{self.path.name}）",
+                      file=sys.stderr, flush=True)
                 return
         self._f.close()
         self._f = None
@@ -291,8 +295,11 @@ class BridgeServer(ThreadingHTTPServer):
         self.extension_seen = threading.Event()
         self.browser: str | None = None   # 插件回报的浏览器信息（第一次收到结果时记录），用来告诉用户是哪个浏览器在取数
         self.extension_version: str | None = None   # 插件报的版本；旧插件不报，保持 None
+        self._thread: threading.Thread | None = None
+
+    def _open_listener(self) -> None:
         last: Exception | None = None
-        lo, hi = port_range(platform)
+        lo, hi = port_range(self.platform)
         for port in range(lo, hi + 1):
             try:
                 super().__init__(("127.0.0.1", port), _Handler)
@@ -308,7 +315,10 @@ class BridgeServer(ThreadingHTTPServer):
                                   f"（{last}）")
             raise BridgeError(f"本机 {lo}–{hi} 端口都被占用了：{last}")
         self.port = self.server_address[1]
-        self._thread: threading.Thread | None = None
+
+    def server_close(self) -> None:
+        if getattr(self, "socket", None) is not None:
+            super().server_close()
 
     def requeue_taken(self) -> None:
         for job_id, job in list(self.taken.items()):
@@ -318,9 +328,16 @@ class BridgeServer(ThreadingHTTPServer):
 
     def start(self) -> None:
         self._lock = BridgeLock()
-        self._lock.acquire()
-        self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
-        self._thread.start()
+        try:
+            # A queued command must not look like an available bridge to Chrome.
+            self._lock.acquire()
+            self._open_listener()
+            self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            self._thread.start()
+        except BaseException:
+            self.server_close()
+            self._lock.release()
+            raise
 
     def stop(self) -> None:
         try:

@@ -99,11 +99,25 @@ def saved_context(day,store,*,root=None):
     root=Path(root) if root is not None else ROOT
     dates=[(date.fromisoformat(day)-timedelta(days=i)).isoformat() for i in range(13,-1,-1)]
     reports=[]
+    missing=[]
     for d in dates:
         path=root/'data/jd'/store.replace(':','_')/d/'report.json'
-        reports.append({**load_overview(path,d,store),'report_path':str(path)})
-    report=analyze(reports,day,store,weekly=True)
+        try:
+            reports.append({**load_overview(path,d,store),'report_path':str(path)})
+        except FileNotFoundError:
+            missing.append(d)
+    if not missing:
+        report=analyze(reports,day,store,weekly=True)
+    else:
+        report={'platform':'jd','store_key':store,'date':day,'module':'退货归因',
+                'status':'partial','period':'seven_vs_seven','event_metrics_complete':False,
+                'metrics':{},'trend':[],'component_reconciliation':None,'actions':[],
+                'available_dates':[r['date'] for r in reports],'missing_dates':missing,
+                'missing_sources':['缺少退款事件历史日文件'],
+                'limitations':['14 个日期需要全部齐备才能计算七日对七日退款趋势。']}
     cases=saved_cases(day,store,root=root);report['application_day_cases']=cases
+    if missing:
+        return report
     if cases.get('status')=='verified':
         report['limitations'][-1]='已取得目标申请日的完整服务单原因和商品关联，另列application_day_cases；不代表上方七日退款事件的完整归因，原付款队列仍缺失。'
         report['missing_sources']=['其他申请日的全量服务单与同口径对照','原订单付款批次及同批次支付件数/订单数','成熟观察窗及重复服务单/部分退款关系']

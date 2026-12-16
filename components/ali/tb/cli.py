@@ -45,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
         return modules.main(argv[1:])
     if argv[0] == "plugin":
         return _plugin()
+    if argv[0] == "verified-read":
+        from .verified_reads import main as verified_read
+        return verified_read(argv[1:])
     if argv[0] == "account":
         from .core import accounts
         return accounts.main(argv[1:])

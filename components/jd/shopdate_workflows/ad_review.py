@@ -74,6 +74,8 @@ def analyze_ads(payload,store,day):
     for row in items:
         category=catalog.get(row.get('category_id'))
         if category:
+            if row.get('category_root_id') and row['category_root_id']!=category['path'][0]:
+                raise ValueError('商品类目和销售类目的一级编号不符。')
             groups[category['path'][0]].append(row)
         elif row.get('category_root_id') in catalog and row.get('category_id') and row.get('official_path') and row.get('category_mapping_source')=='/cc/item/price/info.json':
             root=catalog[row['category_root_id']]
@@ -88,7 +90,7 @@ def analyze_ads(payload,store,day):
     sales_catalog=[r for r in categories if r.get('sales_observed',True)]
     sales_roots=[r for r in sales_catalog if len(r['path'])==1]
     parent_ids={identifier for r in sales_catalog for identifier in r['path'][:-1]}
-    leaves=[r for r in sales_catalog if r['id'] not in parent_ids]
+    leaves=[r for r in sales_catalog if r['id'] not in parent_ids and not r.get('empty_leaf_set')]
     output_categories=[]
     def attach(identifier,name,group,category=None):
         result={'id':identifier,'name':name,**summary(group),'item_count':len(group),
@@ -143,6 +145,10 @@ def analyze_ads(payload,store,day):
     if quality['plans_requested']:
         good=good and quality['plan_rows_complete'] and quality['plan_spend_reconciled'] and not quality['missing_plan_fields']
     quality['pending_category_queries']=len(payload.get('pending_category_ids',[]))
+    if payload.get('unresolved_leaf_roots'):
+        quality['unresolved_leaf_roots']=payload['unresolved_leaf_roots']
+        quality['leaf_sales_reconciled']=False
+        good=False
     if quality['pending_category_queries']:good=False
     return {'schema_version':VERSION,'workflow':'ad-review','platform':'symc','store_key':store,'date':day,
         'timezone':'Asia/Shanghai','status':'ok' if good else 'partial','analysis_ready':bool(good),

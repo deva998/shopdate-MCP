@@ -52,6 +52,10 @@ function jdNativeObserver(input) {
       });
       const extra=Object.keys(payload).filter(key=>!Object.hasOwn(input.expected,key)).length;
       if(!fields.length && !extra){state.diagnostics.matched++;return true;}
+      if(product && Array.isArray(submittedIndicators) && !submittedIndicators.length &&
+         fields.length===1 && fields[0]==='indicators' && !extra){
+        state.diagnostics.emptyScopedIndicators++;
+      }
       const closest=state.diagnostics.closest;
       if(!closest || fields.length+extra<closest.fields.length+closest.extra){
         const productMetrics=product?{missingIndicators,emptyIndicators:Array.isArray(submittedIndicators) && submittedIndicators.length===0}:{};
@@ -66,7 +70,7 @@ function jdNativeObserver(input) {
       identity();return true;
     }catch(error){state.error=String(error.message || error);state.errorCode=error.code;return false;}
   }
-  const state={id:input.id,result:null,error:null,diagnostics:{seen:0,matched:0,closest:null}};
+  const state={id:input.id,result:null,error:null,diagnostics:{seen:0,matched:0,emptyScopedIndicators:0,closest:null}};
   const originalFetch=globalThis.fetch,proto=XMLHttpRequest.prototype,originalOpen=proto.open,originalSend=proto.send,requests=new WeakMap();
   function save(status,text,timestamp){
     if(globalThis[slot]!==state || state.result || Date.parse(timestamp)<Date.parse(verified))return;

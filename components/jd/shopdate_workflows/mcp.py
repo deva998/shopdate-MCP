@@ -20,7 +20,14 @@ def install(platform):
     def build():
         from .catalog import catalog,scenario
         reads = ConcurrentReads()
-        server=original(item_scenario=scenario(platform,'single_product')) if platform=='symc' else original()
+        overview_cache = None
+        if platform=='symc':
+            from tb.home_table_reuse import HomeTableReuse
+            overview_cache = HomeTableReuse()
+            server = original(item_scenario=scenario(platform,'single_product'), shared_reads=reads,
+                              overview_cache=overview_cache)
+        else:
+            server = original()
 
         if platform == 'symc':
             @server.tool(description='生意经单款宝贝指标分析。按商品 ID 只读查询销售、退款退货和老客指标。store 填生意经右上角「切换」前的完整店铺显示名。默认今天，历史日期用 YYYY-MM-DD，可填起止日期。',
@@ -66,7 +73,7 @@ def install(platform):
             '跨平台请同时发起独立调用，先展示已返回模块的范围和缺口；同店重叠日期的基础任务可复用正在执行的概况。'
             '基础任务可用resume_path显式复用已核验日期；refresh=true重新取完整窗口。'
             '续跑时可给 retry_missing 传 quality.missing_by_field 中的字段码列表，缺失日期整日重取一次，仍缺失则保留缺口。'
-            '广告新取渠道/商品/计划和销售，按category_limit分批匹配官方类目，未完成返回next_call。'
+            '广告复盘按一级类目核验官方叶级销售。category_limit 控制每批新匹配商品数，先按商品 ID 批量核对，再逐条补查。未完成沿用 next_call 续跑。'
             '基础日报不自动采集商品、来源、订单、库存明细，不代替经营原因判断。'),
             annotations=ToolAnnotations(read_only_hint=True,destructive_hint=False,open_world_hint=True))
         async def workflow(task:str,date:str,store:str,evidence_path:str='',resume_path:str='',refresh:bool=False,
@@ -147,6 +154,7 @@ def install(platform):
                             command = [*command,'--resume',prior['evidence']['path']]
                 return await upstream.execute(command,timeout=timeout)
 
+            generation = overview_cache.generation if overview_cache is not None else None
             await progress(0, '已校验店铺参数和日期')
             if evidence_path:
                 await progress(1, '正在校验本地证据并重算，无需等待数据桥')
@@ -178,6 +186,17 @@ def install(platform):
             else:
                 code,out,err = await upstream.execute(argv,timeout=480)
             if not code:
+                if overview_cache is not None and not evidence_path and task in ('daily','weekly'):
+                    from .evidence import read_document
+                    try:
+                        result = json.loads(out)
+                        if result.get('status') == 'ok' and result.get('date') == date and result.get('workflow') == task:
+                            evidence = result['evidence']
+                            document = read_document(evidence['path'],platform,store)
+                            if document['sha256'] == evidence['sha256']:
+                                overview_cache.remember_workflow(store,document['payload'],generation)
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+                        pass  # No usable data to share. Keep the official report itself.
                 await progress(2, '本模块已返回，请核对覆盖范围和指标缺口')
             return upstream.deliver('shopdate-cli '+platform+' workflow '+task,
                                     code,out,err,slug=platform+'-workflow-'+task)
