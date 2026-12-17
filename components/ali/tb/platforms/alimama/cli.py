@@ -1181,6 +1181,7 @@ def cmd_scene_daily(args: argparse.Namespace) -> None:
     field_list = resolve_field_list(args, "scene-daily")
 
     results = []
+    scene_status = {}
     for key in biz_keys:
         biz_code, label = PROMO_BIZ_CODES[key]
         try:
@@ -1192,6 +1193,7 @@ def cmd_scene_daily(args: argparse.Namespace) -> None:
                 field_list, SCENE_DAILY_REQUEST_FIELDS,
             )
         except Exception as e:
+            scene_status[key] = {"status": "error", "error": str(e)}
             results.append((key, label, None, None, str(e)))
             continue
         pd = d.get("data") or {}
@@ -1199,11 +1201,17 @@ def cmd_scene_daily(args: argparse.Namespace) -> None:
         total = pd.get("totalData")
         if isinstance(total, list):
             total = total[0] if total else None
+        upstream = {field: d[field] for field in ("success", "code", "status", "errorCode", "message", "errorMessage")
+                    if field in d and type(d[field]) in (bool, int, str)}
+        status = "error" if upstream.get("success") is False else ("ok" if rows else "no_rows")
+        scene_status[key] = {"status": status, "upstream": upstream}
+        if status == "error":
+            scene_status[key]["error"] = upstream.get("errorMessage") or upstream.get("message") or "万相台返回失败状态"
         results.append((key, label, rows, total, None))
 
     if args.raw or args.out:
         payload = {"startTime": start, "endTime": end,
-                   "scenes": {k: {"list": r, "totalData": t} for k, _, r, t, _ in results}}
+                   "scenes": {k: {"list": r, "totalData": t, **scene_status[k]} for k, _, r, t, _ in results}}
         out = json.dumps(payload, ensure_ascii=False, indent=2)
         if args.out:
             Path(args.out).write_text(out)

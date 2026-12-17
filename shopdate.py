@@ -11,14 +11,22 @@ ROOT=Path(__file__).resolve().parent
 def main():
     if sys.version_info<(3,11):
         raise SystemExit('Python 3.11+ is required')
-    if len(sys.argv)<2 or sys.argv[1] not in ('jd','symc'):
-        print('Usage: shopdate.py <jd|symc> <command> [args]\nMCP: shopdate.py <jd|symc> mcp')
+    if len(sys.argv)<2 or sys.argv[1] not in ('jd','symc','review-brief'):
+        print('Usage: shopdate.py <jd|symc|review-brief> <command> [args]\nMCP: shopdate.py <jd|symc> mcp')
         return 0 if len(sys.argv)<2 or sys.argv[1] in ('-h','--help') else 2
     sys.dont_write_bytecode=True
     os.environ['PYTHONDONTWRITEBYTECODE']='1'
     os.environ.setdefault('PYTHONUTF8','1')
     os.environ.setdefault('PYTHONIOENCODING','utf-8')
-    os.environ.setdefault('TB_STATE_ROOT',str(ROOT/'.local/state'))
+    if sys.argv[1]=='review-brief':
+        if sys.argv[2:]!=['mcp']:
+            print('Usage: shopdate.py review-brief mcp')
+            return 2
+        source=ROOT/'components/review_brief'
+        sys.path.insert(0,str(source))
+        runpy.run_path(str(source/'server.py'),run_name='__main__')
+        return 0
+    os.environ.setdefault('TB_STATE_ROOT',str(ROOT/'.local/state'/sys.argv[1]))
     os.environ['SYCM_MODE']='extension'
     os.environ['ALIMAMA_MODE']='extension'
     release=json.loads((ROOT/'release-info.json').read_text(encoding='utf-8'))

@@ -1,4 +1,4 @@
-/* Serialized in MAIN world. Observe only page-originated, registered requests. */
+/* Serialized in MAIN world. Capture only page-originated, registered requests. */
 function jdNativeObserver(input) {
   const slot='__shopdataJDNativeObserver';
   const active=globalThis[slot];
@@ -31,7 +31,7 @@ function jdNativeObserver(input) {
   identity();
   const verified=new Date().toISOString(),started=Date.now();
   const stable=v=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v && typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
-  function matches(url,method,body){
+  function matchRequest(url,method,body,canAmend=false){
     try{
       if(new URL(url,location.origin).href!==input.endpoint || String(method).toUpperCase()!=='POST')return false;
       state.diagnostics.seen++;
@@ -51,7 +51,15 @@ function jdNativeObserver(input) {
         return stable(payload[key])!==stable(input.expected[key]);
       });
       const extra=Object.keys(payload).filter(key=>!Object.hasOwn(input.expected,key)).length;
-      if(!fields.length && !extra){state.diagnostics.matched++;return true;}
+      if(!fields.length && !extra){state.diagnostics.matched++;return {body};}
+      // A fresh SPU table POST can have an empty selection before its columns
+      // render. Keep the page's transport and amend only the registered scope.
+      if(canAmend && input.expected.proType==='spu' && input.expected.realtime===false &&
+         product && expectedIndicators.length===4 && !extra && fields.length===1 && fields[0]==='indicators' &&
+         (submittedIndicators===undefined || (Array.isArray(submittedIndicators) && !submittedIndicators.length))){
+        state.diagnostics.matched++;
+        return {body:JSON.stringify({...payload,indicators:expectedIndicators}),completedIndicators:true};
+      }
       const closest=state.diagnostics.closest;
       if(!closest || fields.length+extra<closest.fields.length+closest.extra){
         const productMetrics=product?{missingIndicators,emptyIndicators:Array.isArray(submittedIndicators) && submittedIndicators.length===0}:{};
@@ -68,42 +76,51 @@ function jdNativeObserver(input) {
   }
   const state={id:input.id,result:null,error:null,diagnostics:{seen:0,matched:0,closest:null}};
   const originalFetch=globalThis.fetch,proto=XMLHttpRequest.prototype,originalOpen=proto.open,originalSend=proto.send,requests=new WeakMap();
-  function save(status,text,timestamp){
+  function save(status,text,timestamp,match){
     if(globalThis[slot]!==state || state.result || Date.parse(timestamp)<Date.parse(verified))return;
     try{
       const actual=identity();
       if(typeof text!=='string' || !text.length || text.length>20000000)throw new Error('原生响应为空或超过20MB');
       if(!Number.isInteger(status) || status<100)throw new Error('原生请求尚未完成');
       state.result={status,text,identity:actual,identity_verified_at:verified,request_timestamp:timestamp,
-        source:'native-page-response',capture_ms:Date.now()-started};
+        source:'native-page-response',capture_ms:Date.now()-started,
+        ...(match.completedIndicators?{indicator_repair:'completed_empty_spu_indicators'}:{})};
     }catch(error){state.error=String(error.message || error);state.errorCode=error.code||'response_invalid';}
   }
   const wrappedFetch=function(resource,options){
     const timestamp=new Date().toISOString();
     let selected=Promise.resolve(false);
+    let requestOptions=options;
     try{
       const url=typeof resource==='string' || resource instanceof URL?String(resource):resource.url;
       const method=options?.method || resource?.method || 'GET';
       const correctIdentity=requestIdentity(url,method);
-      if(correctIdentity && options?.body!==undefined)selected=Promise.resolve(matches(url,method,options.body));
-      else if(correctIdentity && resource?.clone && url===input.endpoint && method.toUpperCase()==='POST')selected=resource.clone().text().then(body=>matches(url,method,body),()=>false);
+      if(correctIdentity && options?.body!==undefined){
+        const match=matchRequest(url,method,options.body,true);
+        if(match?.completedIndicators)requestOptions={...options,body:match.body};
+        selected=Promise.resolve(match);
+      }else if(correctIdentity && resource?.clone && url===input.endpoint && method.toUpperCase()==='POST'){
+        selected=resource.clone().text().then(body=>matchRequest(url,method,body),()=>false);
+      }
     }catch(_){}
-    const response=originalFetch.apply(this,arguments);
+    const response=requestOptions===options?originalFetch.apply(this,arguments):originalFetch.call(this,resource,requestOptions);
     Promise.resolve(response).then(async value=>{
-      if(await selected){try{save(value.status,await value.clone().text(),timestamp);}catch(error){state.error=String(error);}}
+      const match=await selected;
+      if(match){try{save(value.status,await value.clone().text(),timestamp,match);}catch(error){state.error=String(error);}}
     },()=>{}).catch(()=>{});
     return response;
   };
   const wrappedOpen=function(method,url){requests.set(this,{method,url});return originalOpen.apply(this,arguments);};
   const wrappedSend=function(body){
     const info=requests.get(this);
-    if(info && requestIdentity(info.url,info.method) && matches(info.url,info.method,body)){
+    const match=info && requestIdentity(info.url,info.method) && matchRequest(info.url,info.method,body,true);
+    if(match){
       const timestamp=new Date().toISOString();
       this.addEventListener('loadend',()=>{
-        try{save(this.status,this.responseType==='json'?JSON.stringify(this.response):this.responseType==='' || this.responseType==='text'?this.responseText:null,timestamp);}catch(error){state.error=String(error);}
+        try{save(this.status,this.responseType==='json'?JSON.stringify(this.response):this.responseType==='' || this.responseType==='text'?this.responseText:null,timestamp,match);}catch(error){state.error=String(error);}
       },{once:true});
     }
-    return originalSend.apply(this,arguments);
+    return match?.completedIndicators?originalSend.call(this,match.body):originalSend.apply(this,arguments);
   };
   let timer;
   state.cleanup=()=>{

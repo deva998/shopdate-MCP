@@ -108,7 +108,7 @@ def main():
         configs=generate_configs(ROOT,python,sys.platform)
         if args.client=='workbuddy':
             servers={}
-            for route in ('jd','symc'):
+            for route in ('jd','symc','review-brief'):
                 servers.update(json.loads(configs[f'workbuddy/shopdate-{route}/mcp.json'])['mcpServers'])
         else:
             name='claude-code/.mcp.json' if args.client=='claude-code' else 'trae/mcp.json'

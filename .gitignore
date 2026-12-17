@@ -18,6 +18,8 @@
 **/modules.json
 **/shopdate-sources.json
 
+/work/
+
 # Local agent/package-manager state and environment secrets
 /node_modules/
 /.pytest_cache/

@@ -7,7 +7,7 @@ tool_timeout_sec = 600
 PYTHONUTF8 = "1"
 PYTHONIOENCODING = "utf-8"
 PYTHONDONTWRITEBYTECODE = "1"
-TB_STATE_ROOT = "C:/SHOPDATE/.local/state"
+TB_STATE_ROOT = "C:/SHOPDATE/.local/state/jd"
 SYCM_MODE = "extension"
 ALIMAMA_MODE = "extension"
 JD_ONLY_EXTENSION_IDS = "nipicallldlddjelmaghkbbjaannlpib"
@@ -26,7 +26,26 @@ tool_timeout_sec = 600
 PYTHONUTF8 = "1"
 PYTHONIOENCODING = "utf-8"
 PYTHONDONTWRITEBYTECODE = "1"
-TB_STATE_ROOT = "C:/SHOPDATE/.local/state"
+TB_STATE_ROOT = "C:/SHOPDATE/.local/state/symc"
+SYCM_MODE = "extension"
+ALIMAMA_MODE = "extension"
+JD_ONLY_EXTENSION_IDS = "nipicallldlddjelmaghkbbjaannlpib"
+JD_STORES_ONLY_EXTENSION_IDS = "nipicallldlddjelmaghkbbjaannlpib"
+SYCM_ONLY_EXTENSION_IDS = "nipicallldlddjelmaghkbbjaannlpib"
+ALIMAMA_ONLY_EXTENSION_IDS = "nipicallldlddjelmaghkbbjaannlpib"
+TB_ACCOUNT_ONLY_EXTENSION_IDS = "nipicallldlddjelmaghkbbjaannlpib"
+TB_STORES_ONLY_EXTENSION_IDS = "nipicallldlddjelmaghkbbjaannlpib"
+
+[mcp_servers.shopdate-review-brief]
+command = "C:/SHOPDATE/.venv/Scripts/python.exe"
+args = ["C:/SHOPDATE/shopdate.py", "review-brief", "mcp"]
+startup_timeout_sec = 120
+tool_timeout_sec = 600
+[mcp_servers.shopdate-review-brief.env]
+PYTHONUTF8 = "1"
+PYTHONIOENCODING = "utf-8"
+PYTHONDONTWRITEBYTECODE = "1"
+SHOPDATE_STATE_ROOT = "C:/SHOPDATE/.local/state"
 SYCM_MODE = "extension"
 ALIMAMA_MODE = "extension"
 JD_ONLY_EXTENSION_IDS = "nipicallldlddjelmaghkbbjaannlpib"

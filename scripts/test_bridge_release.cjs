@@ -260,11 +260,15 @@ test('native product requests accept reordered or additional metrics only when a
   const origin = 'https://jdsz.jd.com';
   const pathname = '/szweb/view/product/productDetail.html';
   const endpoint = 'https://szgateway.jd.com/api/lowcode/productDetail/table/productTable.ajax';
+  let sentBody;
   const context = vm.createContext({
     URL, location: {origin, pathname},
     document: {querySelectorAll: () => [{href: 'https://mall.jd.com/index-123.html', innerText: 'fixture'}]},
     XMLHttpRequest: function () {}, setTimeout: () => 1, clearTimeout: () => {},
-    fetch: async () => ({status: 200, clone: () => ({text: async () => '{}'})}),
+    fetch: async (_url, options) => {
+      sentBody = JSON.parse(options.body);
+      return {status: 200, clone: () => ({text: async () => '{}'})};
+    },
   });
   vm.runInContext(source, context);
   const job = {id:'fixture',page:origin+pathname,endpoint,store:'jd:mall:123',
@@ -284,6 +288,24 @@ test('native product requests accept reordered or additional metrics only when a
   const matched=await send({...job.expected,indicators:['visitors','other','amount']});
   assert.equal(matched.result.source,'native-page-response');
   assert.equal(matched.diagnostics.matched,1);
+  context.jdNativeObserver({...job,op:'clear'});
+
+  job.expected = {...job.expected, proType:'spu', realtime:false,
+    indicators:['amount','units','conversion','visitors']};
+  context.jdNativeObserver({...job,op:'install'});
+  const empty = {...job.expected, indicators:[]};
+  const wrongDate = {...empty, startDate:'2026-12-11'};
+  assert.equal((await send(wrongDate)).result,null);
+  assert.deepEqual(sentBody,wrongDate);
+  const sku = {...empty, proType:'sku'};
+  assert.equal((await send(sku)).result,null);
+  assert.deepEqual(sentBody,sku);
+  const partial = {...empty, indicators:['amount']};
+  assert.equal((await send(partial)).result,null);
+  assert.deepEqual(sentBody,partial);
+  const repaired = await send(empty);
+  assert.equal(repaired.result.indicator_repair,'completed_empty_spu_indicators');
+  assert.deepEqual(sentBody,job.expected);
   context.jdNativeObserver({...job,op:'clear'});
 });
 

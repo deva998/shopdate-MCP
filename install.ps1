@@ -1,6 +1,6 @@
 param(
     [string]$Python = '',
-    [ValidateSet('all','codex','claude-code','claude-desktop','cursor','trae','workbuddy','doubao','generic')]
+    [ValidateSet('all','codex','antigravity','claude-code','claude-desktop','cursor','trae','workbuddy','doubao','generic')]
     [string]$Client = 'all',
     [switch]$ConfigOnly,
     [switch]$Offline,

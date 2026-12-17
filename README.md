@@ -75,7 +75,7 @@ flowchart LR
 
 将下面这段话直接发给具备本地终端权限的 AI Agent（如 Antigravity / Claude Code / Codex / Cursor）：
 
-> 请从 https://github.com/deva998/shopdate-MCP/releases/latest 下载最新正式版 ZIP，校验同名 SHA256 文件后解压，按 `AGENT_INSTALL.md` 安装 MCP 与内置 `shopdate-analysis` Skill 并接入当前客户端（保留我原有的其他 MCP 配置）；检查两个服务能否启动和调用，提示我完成插件加载、后台登录及客户端授权，最后汇报安装结果。
+> 请从 https://github.com/deva998/shopdate-MCP/releases/latest 下载最新正式版 ZIP，校验同名 SHA256 文件后解压，按 `AGENT_INSTALL.md` 安装 MCP 与内置 `shopdate-analysis` Skill 并接入当前客户端（保留我原有的其他 MCP 配置）；检查京东、阿里和复盘摘要三个服务能否启动，确认内置 Skill 已加载，提示我完成插件加载、后台登录及客户端授权，最后汇报安装结果。
 
 按 Agent 引导完成 **Chrome 加载插件 → 登录店铺后台 → 客户端授权** 即可开始使用（详见 [Agent 安装说明](AGENT_INSTALL.md)）。
 
@@ -83,7 +83,7 @@ flowchart LR
 <summary><b>方式二：手动安装（展开查看 Windows / macOS 完整步骤）</b></summary>
 
 #### 1. 获取项目
-推荐下载 [最新正式版 v1.3.7 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.7/shopdate-MCP-v1.3.7.zip)（附 [SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.3.7/shopdate-MCP-v1.3.7.zip.sha256)），或直接克隆仓库：
+推荐下载 [最新正式版 v1.4.0 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.4.0/shopdate-MCP-v1.4.0.zip)（附 [SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.4.0/shopdate-MCP-v1.4.0.zip.sha256)），或直接克隆仓库：
 
 ```sh
 git clone https://github.com/deva998/shopdate-MCP.git
@@ -95,13 +95,13 @@ cd shopdate-MCP
 
 ```powershell
 # Windows PowerShell（核对 Hash 与 .sha256 第一列一致）
-Get-FileHash .\shopdate-MCP-v1.3.7.zip -Algorithm SHA256
-Get-Content .\shopdate-MCP-v1.3.7.zip.sha256
+Get-FileHash .\shopdate-MCP-v1.4.0.zip -Algorithm SHA256
+Get-Content .\shopdate-MCP-v1.4.0.zip.sha256
 ```
 
 ```sh
 # macOS
-shasum -a 256 -c shopdate-MCP-v1.3.7.zip.sha256
+shasum -a 256 -c shopdate-MCP-v1.4.0.zip.sha256
 ```
 
 </details>
@@ -118,6 +118,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 sh ./install.sh
 ```
 
+国内网络如遇 PyPI 无法解析 `curl-cffi`，Windows 在安装命令后加 `-IndexUrl https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple`，macOS 加 `--index-url https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple`。
+
 脚本会输出 `CHROME_EXTENSION`（插件目录）、`MCP_CONFIG_EXPORT`（各客户端配置目录）和 `ANALYSIS_SKILL_SOURCE`（分析 Skill 源目录）。
 
 #### 3. 加载 Chrome 数据桥并登录后台
@@ -125,26 +127,26 @@ sh ./install.sh
 2. 点击**加载已解压的扩展程序**，选择 `CHROME_EXTENSION` 目录（请勿移动或删除该目录）。
 3. 在同一 Chrome 中登录需要使用的京东商智、生意参谋或万相台后台。
 
-> v1.3.7 配套 **0.9.72.3** 数据桥（优化京东店铺核验、订单字段兼容、商品页面复用与售后日历定位）。升级指南见 [extension/README.md](extension/README.md)。
+> v1.4.0 配套 **0.9.72.4** 数据桥（修复京东 SPU 空指标）。升级指南见 [extension/README.md](extension/README.md)。
 
 #### 4. 合并配置到 AI 客户端
 在 `MCP_CONFIG_EXPORT` 中找到对应客户端配置并合并（保留原有其他服务），完成后重启或刷新 MCP：
 
 | 客户端 | 配置文件路径 |
 | :--- | :--- |
-| Antigravity | `generic/mcp.json`，按客户端配置位置合并 `mcpServers` |
+| Antigravity | `antigravity/mcp.json`，按客户端配置位置合并 `mcpServers` |
 | Codex | `codex/config.toml` |
 | Claude Code | `claude-code/.mcp.json` |
 | Claude Desktop | `claude-desktop/mcp.json` |
 | Cursor | `cursor/mcp.json` |
 | TRAE | `trae/mcp.json` |
-| WorkBuddy | `workbuddy/` 下两个服务分别导入 |
+| WorkBuddy | `workbuddy/` 下三个服务分别导入 |
 
 </details>
 
-### 单独安装分析 Skill（可选）
+### 安装配套分析 Skill
 
-如果已配置好 MCP，可一行命令全局安装配套的 `shopdate-analysis` 诊断技能（支持 Antigravity / Claude Code / Cursor / Codex 等）：
+将同一个安装包的 `ANALYSIS_SKILL_SOURCE` 完整安装到客户端支持的 Skill 目录。使用 GitHub 当前分支的同版代码时，也可以用下列命令安装：
 
 ```sh
 npx skills add deva998/shopdate-MCP -g
@@ -156,7 +158,7 @@ npx skills add deva998/shopdate-MCP -g
 
 对 AI 发送这句话进行自检：
 
-> 请检查 `shopdate-jd` 和 `shopdate-symc` 是否可调用，先调用 `commands`，再通过 `doctor` 检查数据桥和后台登录状态，分别汇报结果，不查询经营报表。
+> 请检查 `shopdate-jd` 和 `shopdate-symc` 的 `commands`，确认 `shopdate-review-brief` 列出两个只读复盘工具，核对配套 Skill 已加载。用所需平台的 `doctor` 检查数据桥和登录状态，不查询经营报表。
 
 <details>
 <summary>客户端未识别时：本地命令行自检</summary>

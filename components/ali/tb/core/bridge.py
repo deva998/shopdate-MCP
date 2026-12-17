@@ -291,8 +291,11 @@ class BridgeServer(ThreadingHTTPServer):
         self.extension_seen = threading.Event()
         self.browser: str | None = None   # 插件回报的浏览器信息（第一次收到结果时记录），用来告诉用户是哪个浏览器在取数
         self.extension_version: str | None = None   # 插件报的版本；旧插件不报，保持 None
+        self._thread: threading.Thread | None = None
+
+    def _open_listener(self) -> None:
         last: Exception | None = None
-        lo, hi = port_range(platform)
+        lo, hi = port_range(self.platform)
         for port in range(lo, hi + 1):
             try:
                 super().__init__(("127.0.0.1", port), _Handler)
@@ -308,7 +311,6 @@ class BridgeServer(ThreadingHTTPServer):
                                   f"（{last}）")
             raise BridgeError(f"本机 {lo}–{hi} 端口都被占用了：{last}")
         self.port = self.server_address[1]
-        self._thread: threading.Thread | None = None
 
     def requeue_taken(self) -> None:
         for job_id, job in list(self.taken.items()):
@@ -318,16 +320,22 @@ class BridgeServer(ThreadingHTTPServer):
 
     def start(self) -> None:
         self._lock = BridgeLock()
-        self._lock.acquire()
-        self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
-        self._thread.start()
+        try:
+            self._lock.acquire()
+            self._open_listener()
+            self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            self._thread.start()
+        except BaseException:
+            self.stop()
+            raise
 
     def stop(self) -> None:
         try:
             if self._thread is not None and self._thread.is_alive():
                 self.shutdown()
                 self._thread.join()
-            self.server_close()
+            if getattr(self, "socket", None) is not None:
+                self.server_close()
         finally:
             lock = getattr(self, "_lock", None)
             if lock is not None:

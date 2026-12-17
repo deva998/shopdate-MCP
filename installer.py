@@ -13,7 +13,7 @@ import venv
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
-CLIENTS = ('all', 'codex', 'claude-code', 'claude-desktop', 'cursor', 'trae', 'workbuddy', 'doubao', 'generic')
+CLIENTS = ('all', 'codex', 'antigravity', 'claude-code', 'claude-desktop', 'cursor', 'trae', 'workbuddy', 'doubao', 'generic')
 
 
 def source_roots(root):
@@ -25,15 +25,18 @@ def generate_configs(root, python, platform=None):
     root, python = Path(root).resolve(), Path(python).resolve()
     extension = json.loads((ROOT/'extension/bridge-config.json').read_text(encoding='utf-8'))['extension_id']
     env = {'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8',
-           'PYTHONDONTWRITEBYTECODE': '1', 'TB_STATE_ROOT': str(root/'.local/state'),
+           'PYTHONDONTWRITEBYTECODE': '1',
            'SYCM_MODE': 'extension', 'ALIMAMA_MODE': 'extension'}
     env.update({prefix+'_ONLY_EXTENSION_IDS':extension for prefix in
                 ('JD','JD_STORES','SYCM','ALIMAMA','TB_ACCOUNT','TB_STORES')})
     servers = {f'shopdate-{route}':{'command':str(python),
-                'args':[str(root/'shopdate.py'),route,'mcp'], 'env':dict(env)} for route in ('jd','symc')}
+                'args':[str(root/'shopdate.py'),route,'mcp'], 'env':dict(env)} for route in ('jd','symc','review-brief')}
+    for route in ('jd','symc'):
+        servers[f'shopdate-{route}']['env']['TB_STATE_ROOT'] = str(root/'.local/state'/route)
+    servers['shopdate-review-brief']['env']['SHOPDATE_STATE_ROOT'] = str(root/'.local/state')
     dump = lambda obj: json.dumps(obj, ensure_ascii=False, indent=2)+'\n'
     configs = {name+'/mcp.json':dump({'mcpServers':servers}) for name in
-               ('generic','claude-desktop','cursor','doubao')}
+               ('generic','antigravity','claude-desktop','cursor','doubao')}
     configs['claude-code/.mcp.json'] = dump({'mcpServers':servers})
     trae = copy.deepcopy(servers)
     for server in trae.values():
@@ -83,7 +86,7 @@ def export_configs(root, python, platform=None, client='all'):
             output.write(text)
     (folder/'README.txt').write_text(
         'Merge only these shopdate entries into the selected client; never replace unrelated settings.\n'
-        'WorkBuddy: add JD and Alibaba separately as local stdio connectors.\n'
+        'WorkBuddy: add all three Shopdate servers as separate local stdio connectors.\n'
         'Doubao: conditional template only; requires local STDIO support in your version.\n'
         'Paths describe this installation. After moving it, rerun the installer with --config-only.\n',encoding='utf-8')
     return folder
@@ -170,6 +173,7 @@ def main(argv=None):
         # This checks registration only. It never reads store/account/browser data.
         for route in ('jd','symc'):
             run([python,ROOT/'shopdate.py',route,'mcp','--check'])
+        run([python,'-B',ROOT/'scripts/check_mcp.py','--review-brief-only'])
         folder=export_configs(ROOT,python,sys.platform,args.client)
         print('MCP_CONFIG_EXPORT='+str(folder),flush=True)
         print('CHROME_EXTENSION='+str(ROOT/'extension'),flush=True)
