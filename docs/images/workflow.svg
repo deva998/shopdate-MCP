@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 250" width="1140" height="250" role="img" aria-label="shopdate-MCP 工作原理：自然语言提问到本机归因与报告">
+  <defs>
+    <filter id="cardShadow" x="-6%" y="-10%" width="112%" height="128%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/>
+    </marker>
+  </defs>
+
+  <!-- Outer container: clean rounded card in both light and dark themes -->
+  <rect x="1" y="1" width="1138" height="248" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+
+  <!-- Connectors -->
+  <g fill="none" stroke="#64748B" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Step 1 -> Step 2 -->
+    <line x1="208" y1="125" x2="234" y2="125" marker-end="url(#arrow)"/>
+    <!-- Step 2 -> Step 3 -->
+    <line x1="452" y1="125" x2="478" y2="125" marker-end="url(#arrow)"/>
+    <!-- Step 3 -> Platforms -->
+    <path d="M 658 125 C 674 125, 672 72, 688 72" marker-end="url(#arrow)"/>
+    <path d="M 658 125 C 674 125, 672 178, 688 178" marker-end="url(#arrow)"/>
+    <!-- Platforms -> Output -->
+    <path d="M 886 72 C 902 72, 900 117, 916 117" marker-end="url(#arrow)"/>
+    <path d="M 886 178 C 902 178, 900 133, 916 133" marker-end="url(#arrow)"/>
+  </g>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', Roboto, 'Noto Sans CJK SC', sans-serif">
+    <!-- Node 1: 自然语言提问 -->
+    <g filter="url(#cardShadow)">
+      <rect x="24" y="80" width="184" height="90" rx="10" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.5"/>
+      <rect x="38" y="92" width="46" height="18" rx="9" fill="#DBEAFE"/>
+      <text x="61" y="104.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">STEP 1</text>
+      <text x="116" y="131" text-anchor="middle" font-size="15" font-weight="600" fill="#1E3A8A">自然语言提问</text>
+      <text x="116" y="153" text-anchor="middle" font-size="12" fill="#3B5B9A">AI + shopdate-analysis</text>
+    </g>
+
+    <!-- Node 2: 本地只读 MCP -->
+    <g filter="url(#cardShadow)">
+      <rect x="238" y="80" width="214" height="90" rx="10" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.5"/>
+      <rect x="252" y="92" width="46" height="18" rx="9" fill="#DBEAFE"/>
+      <text x="275" y="104.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">STEP 2</text>
+      <text x="345" y="131" text-anchor="middle" font-size="15" font-weight="600" fill="#1E3A8A">本地只读 MCP</text>
+      <text x="345" y="153" text-anchor="middle" font-size="12" fill="#3B5B9A">shopdate-jd · shopdate-symc</text>
+    </g>
+
+    <!-- Node 3: Chrome 数据桥 -->
+    <g filter="url(#cardShadow)">
+      <rect x="482" y="80" width="176" height="90" rx="10" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.5"/>
+      <rect x="496" y="92" width="46" height="18" rx="9" fill="#DBEAFE"/>
+      <text x="519" y="104.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">STEP 3</text>
+      <text x="570" y="131" text-anchor="middle" font-size="15" font-weight="600" fill="#1E3A8A">Chrome 数据桥</text>
+      <text x="570" y="153" text-anchor="middle" font-size="12" fill="#3B5B9A">同一扩展 · 复用登录态</text>
+    </g>
+
+    <!-- Node 4A: 京东商智 -->
+    <g filter="url(#cardShadow)">
+      <rect x="692" y="32" width="194" height="80" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/>
+      <circle cx="750" cy="59" r="4" fill="#EF4444"/>
+      <text x="794" y="64" text-anchor="middle" font-size="15" font-weight="600" fill="#0F172A">京东商智</text>
+      <text x="789" y="89" text-anchor="middle" font-size="12" fill="#475569">店铺 · 流量 · 行业</text>
+    </g>
+
+    <!-- Node 4B: 阿里后台 -->
+    <g filter="url(#cardShadow)">
+      <rect x="692" y="138" width="194" height="80" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/>
+      <circle cx="750" cy="165" r="4" fill="#F97316"/>
+      <text x="794" y="170" text-anchor="middle" font-size="15" font-weight="600" fill="#0F172A">阿里后台</text>
+      <text x="789" y="195" text-anchor="middle" font-size="12" fill="#475569">生意参谋 · 万相台 · 生意经</text>
+    </g>
+
+    <!-- Node 5: 本机归因与报告 -->
+    <g filter="url(#cardShadow)">
+      <rect x="920" y="80" width="196" height="90" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.8"/>
+      <rect x="934" y="92" width="54" height="18" rx="9" fill="#D1FAE5"/>
+      <text x="961" y="104.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#047857">OUTPUT</text>
+      <text x="1018" y="131" text-anchor="middle" font-size="15" font-weight="600" fill="#065F46">本机归因与报告</text>
+      <text x="1018" y="153" text-anchor="middle" font-size="12" fill="#047857">数据不出本机 · 缺失不补零</text>
+    </g>
+  </g>
+</svg>

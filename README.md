@@ -44,23 +44,7 @@
 
 ## 🔄 工作原理
 
-```mermaid
-flowchart LR
-    A("💬 自然语言提问<br/>AI + shopdate-analysis") --> B("📦 本地只读 MCP<br/>shopdate-jd · shopdate-symc")
-    B --> C("🌐 Chrome 数据桥<br/>同一扩展 · 复用登录态")
-    C --> D1("🏪 京东商智<br/>店铺 · 流量 · 行业")
-    C --> D2("🏪 阿里后台<br/>生意参谋 · 万相台 · 生意经")
-    D1 --> E("📊 本机归因与报告<br/>数据不出本机 · 缺失不补零")
-    D2 --> E
-
-    classDef primary fill:#F8FAFC,stroke:#64748B,stroke-width:1.5px,color:#0F172A
-    classDef accent fill:#EFF6FF,stroke:#3B82F6,stroke-width:1.5px,color:#1E3A8A
-    classDef output fill:#ECFDF5,stroke:#10B981,stroke-width:1.8px,color:#065F46
-
-    class A,B,C accent
-    class D1,D2 primary
-    class E output
-```
+![shopdate-MCP 工作原理](docs/images/workflow.svg)
 
 **安全与数据口径原则：**
 - **严格只读、不绕风控**：不使用 Computer Use 模拟点击；遇到验证码或风控立即停止，由用户本人处理后再查询。
