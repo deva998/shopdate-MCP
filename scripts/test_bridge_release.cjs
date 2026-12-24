@@ -578,3 +578,78 @@ test('JD order allows only the observed null outerId and rejects filtered or wro
   extra={outerId:null};merchant='456';
   assert.match((await run()).error,/商家与官方店铺映射不符/);
 });
+
+function jdAccountFixture(cookies, tabs = []) {
+  const opened = [], closed = [];
+  const context = vm.createContext({
+    URL, setTimeout, clearTimeout,
+    chrome: {
+      alarms: {create() {}, onAlarm: {addListener() {}}},
+      cookies: {getAll: async () => cookies},
+      tabs: {
+        query: async () => tabs,
+        create: async options => {
+          opened.push(options);
+          return {id: 99};
+        },
+        get: async id => ({id, status: 'complete', url: opened[0].url}),
+        remove: async id => closed.push(id),
+      },
+      scripting: {executeScript: async ({target}) => {
+        assert.equal(target.tabId, 99);
+        return [{result: {platform: 'jd', name: '测试店铺', store_key: 'jd:mall:1',
+          identity_anchor: 'https://mall.jd.com/index-1.html'}}];
+      }},
+    },
+  });
+  for (const file of ['accounts.js', 'store-identity.js', 'stores.js', 'jd-accounts.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../extension', file), 'utf8'), context);
+  }
+  return {context, opened, closed};
+}
+
+test('JD recovers a signed-in shop without a report tab and closes only its own page', async () => {
+  for (const name of ['pin', 'pt_pin']) {
+    const tabs = name === 'pin' ? [] : [{id: 7, status: 'complete', url: 'https://jdsz.jd.com/szweb/view/other.html'}];
+    const {context, opened, closed} = jdAccountFixture([{name, value: 'fixture'}], tabs);
+    const [popup, stores] = await Promise.all([context.currentJDLoginStatus(true), context.listCurrentStores('jd')]);
+    assert.equal(popup.state, 'online');
+    assert.equal(popup.stores[0].store_key, 'jd:mall:1');
+    assert.equal(stores[0].store_key, 'jd:mall:1');
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].active, false);
+    assert.equal(opened[0].url, 'https://jdsz.jd.com/szweb/view/index/home.html');
+    assert.deepEqual(closed, [99]);
+  }
+});
+
+test('JD discards a shop if the account changes during background recovery', async () => {
+  const cookie = {name: 'pin', value: 'first'};
+  const {context, closed} = jdAccountFixture([cookie]);
+  const read = context.chrome.scripting.executeScript;
+  context.chrome.scripting.executeScript = async options => {
+    cookie.value = 'second';
+    return read(options);
+  };
+  assert.equal((await context.listCurrentStores('jd')).length, 0);
+  assert.deepEqual(closed, [99]);
+});
+
+test('JD first login preserves visitor cookies and refuses unverified authentication', async () => {
+  for (const name of [null, 'visitor', 'thor', 'pt_key']) {
+    const cookies = name ? [{name, value: 'fixture'}] : [];
+    const {context, opened} = jdAccountFixture(cookies);
+    const uncertain = name === 'thor' || name === 'pt_key';
+    assert.equal((await context.currentJDLoginStatus(true)).state, uncertain ? 'unknown' : 'offline');
+    assert.equal((await context.listCurrentStores('jd')).length, 0);
+    assert.equal((await context.fastJDStores()).length, 0);
+    assert.equal(opened.length, 0);
+    if (uncertain) {
+      await assert.rejects(context.jdAccountFresh(), /未能确认当前京东账号/);
+    } else {
+      const result = await context.jdAccountFresh();
+      assert.equal(result.scope, 'jd');
+      assert.equal(new URL(result.loginUrl).hostname, 'passport.jd.com');
+    }
+  }
+});

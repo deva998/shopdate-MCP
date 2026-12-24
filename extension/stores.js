@@ -67,7 +67,7 @@ async function fastJDStores(timeoutMs=4000){
       return {...results[0].result,tab_id:tab.id,observed_at:new Date().toISOString()};
     }finally{clearTimeout(timer);}
   });
-  try{return [await Promise.any(jobs)];}catch(_){return tabs.length?recoverJDIdentity(session):[];}
+  try{return [await Promise.any(jobs)];}catch(_){return recoverJDIdentity(session);}
 }
 
 async function listCurrentStores(platform='',timeoutMs=2500) {
@@ -91,7 +91,7 @@ async function listCurrentStores(platform='',timeoutMs=2500) {
       } catch(_){return null;}
     }));
     const identities=found.filter(Boolean);
-    rows.push(...(identities.length?identities:tabs.length?await recoverJDIdentity(session):[]));
+    rows.push(...(identities.length?identities:await recoverJDIdentity(session)));
   }
   if(!platform || platform==='sycm'){
     const cookies=await scopeCookies('taobao');

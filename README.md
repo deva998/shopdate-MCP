@@ -67,7 +67,7 @@
 <summary><b>方式二：手动安装（展开查看 Windows / macOS 完整步骤）</b></summary>
 
 #### 1. 获取项目
-推荐下载 [最新正式版 v1.4.0 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.4.0/shopdate-MCP-v1.4.0.zip)（附 [SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.4.0/shopdate-MCP-v1.4.0.zip.sha256)），或直接克隆仓库：
+推荐下载 [最新正式版 v1.4.1 ZIP](https://github.com/deva998/shopdate-MCP/releases/download/v1.4.1/shopdate-MCP-v1.4.1.zip)（附 [SHA256 校验文件](https://github.com/deva998/shopdate-MCP/releases/download/v1.4.1/shopdate-MCP-v1.4.1.zip.sha256)），或直接克隆仓库：
 
 ```sh
 git clone https://github.com/deva998/shopdate-MCP.git
@@ -79,13 +79,13 @@ cd shopdate-MCP
 
 ```powershell
 # Windows PowerShell（核对 Hash 与 .sha256 第一列一致）
-Get-FileHash .\shopdate-MCP-v1.4.0.zip -Algorithm SHA256
-Get-Content .\shopdate-MCP-v1.4.0.zip.sha256
+Get-FileHash .\shopdate-MCP-v1.4.1.zip -Algorithm SHA256
+Get-Content .\shopdate-MCP-v1.4.1.zip.sha256
 ```
 
 ```sh
 # macOS
-shasum -a 256 -c shopdate-MCP-v1.4.0.zip.sha256
+shasum -a 256 -c shopdate-MCP-v1.4.1.zip.sha256
 ```
 
 </details>
@@ -111,7 +111,7 @@ sh ./install.sh
 2. 点击**加载已解压的扩展程序**，选择 `CHROME_EXTENSION` 目录（请勿移动或删除该目录）。
 3. 在同一 Chrome 中登录需要使用的京东商智、生意参谋或万相台后台。
 
-> v1.4.0 配套 **0.9.72.4** 数据桥（修复京东 SPU 空指标）。升级指南见 [extension/README.md](extension/README.md)。
+> v1.4.1 配套 **0.9.72.5** 数据桥（支持后台识别京东店铺，修复首次登录误拦截）。升级指南见 [extension/README.md](extension/README.md)。
 
 #### 4. 合并配置到 AI 客户端
 在 `MCP_CONFIG_EXPORT` 中找到对应客户端配置并合并（保留原有其他服务），完成后重启或刷新 MCP：

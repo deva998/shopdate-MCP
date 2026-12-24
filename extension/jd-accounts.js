@@ -7,10 +7,17 @@ async function reloadJDReports(){
   await Promise.allSettled(tabs.filter(t=>!t.discarded).map(t=>chrome.tabs.reload(t.id)));
 }
 
+function hasJDLoginCookie(cookies){
+  return cookies.some(c=>['thor','pt_key'].includes(c.name) && c.value);
+}
+
 async function currentJDLoginStatus(force=false){
   const cookies=await scopeCookies('jd'),me=whoIs('jd',cookies);
   const signature=cookies.filter(c=>['pin','pt_pin','thor','pt_key'].includes(c.name)).map(c=>[c.domain,c.name,c.value].join('|')).sort().join(';');
-  if(!me.uid)return {state:cookies.length?'unknown':'offline',uid:'',stores:[],checked_at:new Date().toISOString(),detail:cookies.length?'无法确认当前京东账号，请打开商智页面核验':'未登录'};
+  if(!me.uid){
+    const uncertain=hasJDLoginCookie(cookies);
+    return {state:uncertain?'unknown':'offline',uid:'',stores:[],checked_at:new Date().toISOString(),detail:uncertain?'无法确认当前京东账号，请打开商智页面核验':'未登录'};
+  }
   if(!force && jdStatusCache?.signature===signature && Date.now()-jdStatusCache.at<30000){
     const tabIds=new Set((await chrome.tabs.query({url:'https://jdsz.jd.com/szweb/view/*'})).filter(t=>!t.discarded && t.status!=='loading').map(t=>t.id));
     if(jdStatusCache.status.stores.every(s=>s.identity_source==='owned_background_recovery' || tabIds.has(s.tab_id)))return jdStatusCache.status;
@@ -58,7 +65,11 @@ async function jdAccountRemove(name){
 
 async function jdAccountFresh(){
   const cookies=await scopeCookies('jd'),me=whoIs('jd',cookies);
-  if(cookies.length && !me.uid)throw new Error('未能确认当前京东账号，未更改登录。请先打开商智页面并确认账号。');
+  if(!me.uid){
+    if(hasJDLoginCookie(cookies))throw new Error('未能确认当前京东账号，未更改登录。请先打开商智页面并确认账号。');
+    // First login has no account to save or switch. Keep anonymous cookies intact.
+    return {scope:'jd',loginUrl:SCOPES.jd.login};
+  }
   // Explicit Add re-enables saving this account before storing a new login.
   await chrome.storage.local.set({jdHiddenUids:[]});
   await jdAccountList(true);
